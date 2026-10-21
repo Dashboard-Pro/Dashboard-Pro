@@ -66,4 +66,14 @@ $$("[data-sprite]").forEach((i) => (i.outerHTML = sprite(i.dataset.sprite, Numbe
   // Nivel de los pets del mercado: cuando llega, se repinta lo que valora tus pets (NFTs, patrimonio)
   LOADERS.petLevels().then(() => repaint("activity")).catch(() => {});
   setInterval(() => LOADERS.status().then(() => repaint("status")).catch(() => {}), 15_000);
+  // Al volver a la ventana (minimizada o tapada, Chrome frena sus temporizadores) se actualiza al momento en vez de esperar
+  // al siguiente minuto: lo caducado se pide ya
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) return;
+    LOADERS.status().then(() => repaint("status")).catch(() => {});
+    if (S.farmId && store.status?.data?.hasKey && staleLevel()) forceRefresh();
+  });
+  // Modo app: al cerrar la ventana se avisa al servidor para que se cierre (si es una recarga, la página nueva vuelve a pedir
+  // enseguida y sigue abierto). Sin este aviso el servidor ya no se cierra por una ventana minimizada (ver APP_IDLE_MS).
+  if (S.mode !== "cloud") addEventListener("pagehide", () => { try { navigator.sendBeacon("/api/bye", new Blob(["{}"], { type: "application/json" })); } catch { /* sin beacon */ } });
 })();

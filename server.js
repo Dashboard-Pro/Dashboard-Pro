@@ -1395,7 +1395,9 @@ const server = http.createServer((req, res) => {
   const webhook = CLOUD && url.pathname === "/api/billing/kofi";
   if (req.method !== "GET" && !webhook && !sameOriginWrite(req)) return send(res, 403, { error: "Origen no permitido" });
   if (CLOUD && url.pathname.startsWith("/api/") && !rateOk(req)) return send(res, 429, { error: "Demasiadas peticiones: espera un momento" });
-  if (url.pathname.startsWith("/api/")) lastClientAt = Date.now(); // modo app: hay una ventana abierta
+  // Modo app: hay una ventana abierta (salvo el propio aviso de cierre)
+  if (url.pathname === "/api/bye") { if (!CLOUD) byeAt = Date.now(); return send(res, 204, ""); }
+  if (url.pathname.startsWith("/api/")) lastClientAt = Date.now();
   if (url.pathname.startsWith("/api/") || (CLOUD && url.pathname.startsWith("/auth/"))) {
     handleApi(req, res, url).catch((err) => send(res, 500, { error: err.message }));
   } else {
@@ -1431,19 +1433,27 @@ function openBrowser(u) {
 // Modo app (SFL_APP=1, servidor escondido): al cerrar la ventana se cierra también el servidor. La página pide /api/status
 // cada 15 s (en segundo plano el navegador lo baja a 1/min); 5 min sin nadie = cerrado. Si el ordenador se suspende, ese
 // hueco no cuenta: al despertar se da otro margen antes de mirar.
-const APP_IDLE_MS = Number(process.env.SFL_APP_IDLE_MS) || 5 * 60_000;
-let lastClientAt = 0;
+// Cerrar de verdad: al cerrar la ventana la página avisa (POST /api/bye con sendBeacon) y, si en BYE_GRACE nadie vuelve a
+// pedir nada (una recarga pide enseguida), se cierra. Sin ese aviso solo se cierra tras APP_IDLE_MS (6 h) sin peticiones:
+// antes eran 5 min y Chrome congela o frena las ventanas minimizadas o tapadas, así que el servidor se cerraba con la
+// ventana abierta (21-10-2026: datos de hace 2 h y el refresco sin respuesta).
+const APP_IDLE_MS = Number(process.env.SFL_APP_IDLE_MS) || 6 * 3600_000;
+const BYE_GRACE_MS = Number(process.env.SFL_APP_BYE_MS) || 60_000;
+let lastClientAt = 0, byeAt = 0;
 if (process.env.SFL_APP === "1" && !CLOUD) {
   let lastCheck = Date.now();
+  const every = Math.min(30_000, BYE_GRACE_MS);
   setInterval(() => {
     const t = Date.now();
-    if (t - lastCheck > 3 * 30_000) lastClientAt = t; // suspendido / despertado: margen nuevo
+    if (t - lastCheck > 3 * every) lastClientAt = t; // suspendido / despertado: margen nuevo
     lastCheck = t;
-    if (lastClientAt && t - lastClientAt > APP_IDLE_MS && !(nightly && nightly.status().running)) {
-      console.log("  Ventana de la app cerrada: se cierra el servidor.");
+    if (nightly && nightly.status().running) return;
+    const closed = byeAt && lastClientAt <= byeAt && t - byeAt > BYE_GRACE_MS;
+    if (closed || (lastClientAt && t - lastClientAt > APP_IDLE_MS)) {
+      console.log(closed ? "  Ventana de la app cerrada: se cierra el servidor." : "  Muchas horas sin la ventana de la app: se cierra el servidor.");
       process.exit(0);
     }
-  }, 30_000).unref();
+  }, every).unref();
 }
 // Pasada de fondo (SFL_BACKGROUND=1, la lanza la tarea programada con el dashboard cerrado): guarda tus operaciones
 // (la API solo da las 50 últimas) y la foto de precios del día, procesa el volcado si hay uno nuevo, sincroniza data/ y

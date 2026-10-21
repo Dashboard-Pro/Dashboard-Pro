@@ -762,6 +762,31 @@ async function cloudChecks(localPost, localFarm) {
       } finally { c3.kill(); }
     }
     {
+      // Modo app: el servidor solo se cierra cuando la ventana avisa al cerrarse (/api/bye) y nadie vuelve (una recarga sí
+      // vuelve); una ventana minimizada que deja de pedir cosas ya no lo cierra (antes, 5 min sin peticiones = cerrado)
+      const P4 = 4203, url4 = `http://127.0.0.1:${P4}`;
+      const c4 = spawn(process.execPath, [path.join(__dirname, "..", "server.js")], {
+        env: { ...process.env, PORT: String(P4), SFL_APP: "1", SFL_APP_BYE_MS: "400", SFL_API_KEY: "sfl.demo", SFL_GAMEDATA_AUTO: "0",
+          SFL_UPSTREAM: `http://127.0.0.1:${MOCK}/community`, SFL_WORLD: "http://127.0.0.1:9/api", SFL_CONFIG: path.join(tmp, "app-config.json"), SFL_DATA_DIR: path.join(tmp, "app-data") },
+        stdio: "ignore",
+      });
+      const alive = () => fetch(`${url4}/api/status`).then(() => true, () => false);
+      const bye = () => fetch(`${url4}/api/bye`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+      try {
+        for (let i = 0; i < 50 && !(await alive()); i++) await wait(100);
+        await bye(); await alive(); // recarga: la página nueva pide enseguida
+        await wait(1500);
+        ok(await alive(), "modo app: una recarga tras el aviso de cierre no cierra el servidor");
+        await wait(1500); // sin peticiones un rato (ventana minimizada): sigue abierto
+        ok(await alive(), "modo app: una ventana que deja de pedir cosas no cierra el servidor");
+        await bye();
+        let closed = false;
+        for (let i = 0; i < 30 && !closed; i++) { await wait(200); closed = c4.exitCode !== null; }
+        ok(closed, "modo app: al cerrar la ventana (aviso y nadie vuelve) el servidor se cierra");
+      } finally { c4.kill(); }
+    }
+    {
       // Un POST que llega en dos trozos con una ñ partida por la mitad: se guarda bien (antes salía "�")
       const http = require("node:http");
       const name = "Ñandú 🌻";

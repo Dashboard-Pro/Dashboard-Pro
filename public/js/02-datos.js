@@ -13,9 +13,10 @@ async function api(path) {
   try {
     let r;
     try { r = await fetch(path, { signal: AbortSignal.timeout(API_TIMEOUT_MS) }); } catch (e) {
-      if (e.name !== "TimeoutError") throw Object.assign(new Error("No se pudo contactar con el dashboard: ¿está abierto?"), { status: 0 });
+      if (e.name !== "TimeoutError") { setServerDown(true); throw Object.assign(new Error("No se pudo contactar con el dashboard: ¿está abierto?"), { status: 0 }); }
       throw Object.assign(new Error(`El servidor no respondió en ${fmt(API_TIMEOUT_MS / 60_000, 1)} min: vuelve a intentarlo`), { status: 0 });
     }
+    setServerDown(false);
     const off = r.headers.get("x-server-offset");
     if (off != null) S.clockOffset = Number(off) || 0;
     // Antigüedad real del dato: si la API falla, el proxy sirve su última copia buena (x-cache: stale)
@@ -53,6 +54,22 @@ function setBusy(d) {
 }
 
 // Aviso global cuando no hay conexión con la API (en vez de depender solo de los errores de cada módulo)
+// El propio servidor del dashboard no contesta (cerrado o reiniciándose): no es Sunflower Land, y reintentar no sirve si
+// está cerrado. Aviso arriba con qué hacer; se quita solo en cuanto vuelve a responder.
+function setServerDown(down) {
+  if (Boolean(S.serverDown) === down) return;
+  S.serverDown = down;
+  let bar = $("#serverBanner");
+  if (!down) return bar?.remove();
+  if (!bar) {
+    bar = document.createElement("div");
+    bar.id = "serverBanner";
+    bar.className = "banner";
+    $(".main")?.insertBefore(bar, $("#page"));
+  }
+  bar.innerHTML = `${sprite("warn", 16)}<div><b>El dashboard no responde</b><span>${S.mode === "cloud" ? "Sin conexión con el servidor: se reintenta solo." : "Su servidor está cerrado o reiniciándose. Si no vuelve en unos segundos, abre otra vez la app (acceso directo «SFL Console»). Lo que ves es de antes."}</span></div>
+    <button class="btn sm ghost" data-action="refresh">Reintentar ahora</button>`;
+}
 function setApiDown(down, msg) {
   if (Boolean(S.apiDown) === down) return;
   S.apiDown = down;
