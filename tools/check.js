@@ -185,6 +185,10 @@ ok(Object.values(G.recipes).every((r) => Object.values(r.items).every(pos)), "re
 ok(Object.keys(G.levelExperience).length >= 100, "tabla de niveles");
 ok(G.tradeResources?.includes("Wood") && G.tradeResources.includes("Sunflower"), "recursos comerciables (materia prima)");
 ok(Object.keys(G.petNfts?.ids || {}).length > 1000 && G.petNfts.types.includes("Dragon"), "rasgos de los pets NFT");
+// Desde el 21-10-2026 el juego calcula los umbrales de cada árbol (getTierThresholds): el extractor hace lo mismo
+ok(Object.keys(G.skillTiers || {}).length >= 10 && [...new Set(Object.values(G.skills).map((s) => s.tree))].every((t) => G.skillTiers[t]?.[3] > G.skillTiers[t]?.[2]), "umbrales de tier de cada árbol de skills");
+// Comida de los cerdos (pigFeeds.ts): cada Slop se hace con UNO de su lista; sin la lista se valoraría a 0
+ok(!G.animals?.foods?.["Basic Slop"] || ["Basic Slop", "Hearty Slop", "Rich Slop", "Gourmet Slop"].every((n) => Object.keys(G.animals.foods[n]?.anyOf || {}).length >= 5), "comida de los cerdos: ingredientes a elegir");
 {
   const { problemWith } = require("../cloud/gamedata-updater");
   ok(problemWith(G, G) === null && /itemIds/.test(problemWith({ ...G, itemIds: {} }, G) || "") && /encogido/.test(problemWith({ ...G, buffs: Object.fromEntries(Object.entries(G.buffs).slice(0, 250)) }, G) || ""), "la actualización automática solo acepta datos completos");

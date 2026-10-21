@@ -518,13 +518,7 @@ function animalDefs() {
 function animalGuideModel(v) {
   const A = G.animals || {}, t = S.gaType, farm = gFarm();
   const lv = A.levels?.[t] || {}, max = Math.max(...Object.keys(lv).map(Number));
-  const foodCost = (food) => {
-    const direct = gPrice(food);
-    if (direct != null) return direct;
-    let s = 0;
-    for (const [k, q] of Object.entries(A.foods?.[food]?.ingredients || {})) { const p = k === "Gem" ? flowerPerGem() : gPrice(k); if (p == null) return null; s += p * q; }
-    return s;
-  };
+  const foodCost = (food) => animalFoodCost(food, gPrice);
   const qty = A.requiredQty?.[t] ?? 1;
   const mult = [...FEED_MULT.all, ...(FEED_MULT[t] || [])].reduce((m, [n, k]) => (v[n] ? m * k : m), 1) * (v["skill:Chonky Feed"] ? 1.5 : 1);
   const xpMul = v["skill:Chonky Feed"] ? 2 : 1, free = v[FREE_FEED[t]];
@@ -548,16 +542,20 @@ function animalGuideModel(v) {
     return { fav: fav && { f: fav[0], xp: fav[1] * xpMul }, cheap, rations: cheap ? step / cheap.xp : null, cost: cheap ? step * cheap.per : null };
   };
   const rows = [];
-  let cum = 0, cumCost = 0, cumValue = 0;
+  let cum = 0, cumCost = 0, cumValue = 0, missCost = 0, missValue = 0;
+  const noPrice = new Set();
   for (let L = 0; L < max; L++) {
     const step = lv[L + 1] - lv[L];
     cum += step;
     const r = levelRow(L, step), d = dropValue(L + 1);
     cumCost += r.cost ?? 0; cumValue += d.value ?? 0;
+    // Sin precio no es 0: se cuenta qué niveles quedan fuera de la suma (p. ej. Truffle del cerdo, recién salido)
+    if (r.cost == null) missCost++;
+    if (d.value == null) { missValue++; for (const i of d.items || []) noPrice.add(i.item); }
     rows.push({ from: L, to: L + 1, step, cum, ...r, drop: d, cumCost });
   }
   const loopStep = lv[max] - lv[max - 1], loop = levelRow(max, loopStep), loopDrop = dropValue(max);
-  return { t, qty, mult, free, rows, max, total: { cost: cumCost, value: cumValue }, loop: { step: loopStep, ...loop, drop: loopDrop },
+  return { t, qty, mult, free, rows, max, total: { cost: cumCost, value: cumValue, missCost, missValue, noPrice: [...noPrice], levels: rows.length }, loop: { step: loopStep, ...loop, drop: loopDrop },
     coins: A.coins?.[t], sleep: A.sleepHours || 24, house: ANIMAL_HOUSE_OF[t] };
 }
 function wGuideAnimals() {
@@ -566,7 +564,9 @@ function wGuideAnimals() {
   const types = Object.keys(G.animals?.levels || {});
   const seg = Seg(types.map((x) => [x, ANIMAL_ES[x] || x]), d.t, "act").replace(/data-act="([^"]+)"/g, 'data-act="gat:$1"');
   const dropTxt = (dr) => dr.items.map((i) => `${Gi(i.item, 12)} ${fmt(i.amt, i.amt % 1 ? 2 : 0)}`).join(" ") || "—";
-  const diff = d.total.value - d.total.cost;
+  const tot = d.total, diff = tot.value - tot.cost;
+  // Con algo sin precio (comida o lo que suelta) la diferencia no sería real: se dice qué falta en vez de restar un 0
+  const partial = tot.missValue > 0 || tot.missCost > 0;
   // Tus animales de este tipo por nivel: los niveles en los que tienes alguno (y su comida) van primero
   const farm = gFarm(), mineAt = {};
   if (farm) for (const key of ["henHouse", "barn", "pigpen"]) for (const a of Object.values(farm[key]?.animals || {})) if (a?.type === d.t) { const L = animalLevel(a.type, toNum(a.experience)); mineAt[L] = (mineAt[L] || 0) + 1; }
@@ -580,8 +580,9 @@ function wGuideAnimals() {
     <div class="kstrip">
       ${Kcell(esc(ANIMAL_ES[d.t] || d.t), `${fmt(d.coins || 0, 0)}<small>coins</small>`, `${esc(d.house || "")} · ${d.qty} comida${d.qty === 1 ? "" : "s"} por toma${d.mult !== 1 ? ` ×${fmt(d.mult, 2)}` : ""} · duerme ${d.sleep} h`)}
       ${Kcell("Los tuyos", farm ? fmt(Object.values(mineAt).reduce((s, x) => s + x, 0), 0) : "—", farm ? Object.entries(mineAt).sort((a, b) => a[0] - b[0]).map(([l, c]) => `nv ${l}: ${c}`).join(" · ") || "ninguno" : "")}
-      ${Kcell(`De 0 a ${d.max}: comida`, `${fmt(d.total.cost, 3)}<small>FLW</small>`, "comprando la comida más barata por XP")}
-      ${Kcell("Lo que suelta", `${fmt(d.total.value, 3)}<small>FLW</small>`, `diferencia <b class="${diff >= 0 ? "up" : "down"}">${fmt(diff, 3)}</b>`, diff >= 0 ? "up" : "")}
+      ${Kcell(`De 0 a ${d.max}: comida`, tot.missCost === tot.levels ? "—" : `${fmt(tot.cost, 3)}<small>FLW</small>`, tot.missCost === tot.levels ? "su comida aún no tiene precio" : `comprando la comida más barata por XP${tot.missCost ? ` · ${tot.missCost === 1 ? "1 nivel sin precio (no suma)" : `${tot.missCost} niveles sin precio (no suman)`}` : ""}`)}
+      ${Kcell("Lo que suelta", tot.missValue === tot.levels ? "—" : `${fmt(tot.value, 3)}<small>FLW</small>`,
+        partial ? (tot.noPrice.length ? `sin precio: ${esc(tot.noPrice.join(", "))} (no suma)` : "sin diferencia: falta el precio de su comida") : `diferencia <b class="${diff >= 0 ? "up" : "down"}">${fmt(diff, 3)}</b>`, partial ? "" : diff >= 0 ? "up" : "")}
       ${Kcell(`En nivel ${d.max} (bucle)`, d.loop.cost != null && d.loop.drop.value != null ? `${fmt(d.loop.drop.value - d.loop.cost, 3)}<small>FLW/vuelta</small>` : "—", `${fmt(d.loop.step, 0)} XP · comida ${d.loop.cost == null ? "—" : fmt(d.loop.cost, 3)} · suelta ${dropTxt(d.loop.drop)}`, "sun")}
     </div>
     <div class="cb-cards">${cards.map((r) => ItemCard({ name: `Nivel ${r.from} → ${r.to}`, icon: d.t, can: r.can,

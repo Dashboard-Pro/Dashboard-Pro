@@ -37,19 +37,30 @@ function animalXpToGo(type, xp) {
   return { L, next: max, toGo: cycle - done, step: cycle };
 }
 
+// Coste en FLOWER de una comida de animal con el precio que se le pase (priceOf(name) → número o null): su propio precio si
+// se vende; si no, sus ingredientes. Las de los cerdos (Slop, pigFeeds.ts) se hacen con UNO de su lista a elegir (anyOf):
+// vale la opción más barata con precio. Sin ingredientes conocidos o sin ningún precio → null ("—"), nunca 0.
+function animalFoodCost(food, priceOf) {
+  const direct = priceOf(food);
+  if (direct != null) return direct;
+  const f = G.animals?.foods?.[food] || {};
+  const pr = (k) => (k === "Gem" ? flowerPerGem() : priceOf(k));
+  if (f.anyOf && Object.keys(f.anyOf).length) {
+    const opts = Object.entries(f.anyOf).map(([k, q]) => { const p = pr(k); return p == null ? null : p * q; }).filter((v) => v != null);
+    return opts.length ? Math.min(...opts) : null;
+  }
+  const ing = Object.entries(f.ingredients || {});
+  if (!ing.length) return null;
+  let s = 0;
+  for (const [k, q] of ing) { const p = pr(k); if (p == null) return null; s += p * q; }
+  return s;
+}
 function animalModel() {
   const farm = store.farm.data.farm, t = now(), price = priceBook();
   const key = `${store.farm.at}|${store.activity?.at}|${S.visitH}|${Math.floor(now() / 60_000)}`;
   if (animalModel.c?.key === key) return animalModel.c.out;
   const own = ownedBoosts(farm), A = G.animals || {};
-  const foodCost = (food) => {
-    const direct = price(food).v;
-    if (direct != null) return direct;
-    const ing = A.foods?.[food]?.ingredients || {};
-    let s = 0;
-    for (const [k, q] of Object.entries(ing)) { const v = k === "Gem" ? flowerPerGem() : price(k).v; if (v == null) return null; s += v * q; }
-    return s;
-  };
+  const foodCost = (food) => animalFoodCost(food, (n) => price(n).v);
   const cureCost = (() => {
     if (own.has("Oracle Syringe")) return 0;
     const alt = own.has("skill:Alternate Medicine") ? 1 : 0;

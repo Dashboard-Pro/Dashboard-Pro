@@ -29,14 +29,16 @@ const NEEDED = [
   "types/withdrawables.ts", "events/landExpansion/upgradeBuilding.ts", "types/composters.ts", "events/landExpansion/startLavaPit.ts",
   "types/floatingIsland.ts", "types/collectibles.ts", "types/calendar.ts", "events/landExpansion/buyResource.ts", "types/gifts.ts",
   "types/monuments.ts", "types/petShop.ts", "types/resources.ts",
-  "types/fermentation.ts", "types/spiceRack.ts", "types/fishProcessing.ts", "types/crustaceans.ts",
+  "types/fermentation.ts", "types/spiceRack.ts", "types/fishProcessing.ts", "types/crustaceans.ts", "types/pigFeeds.ts",
 ].map((f) => `src/features/game/${f}`).concat(["src/lib/i18n/dictionaries/es.json", "src/lib/i18n/dictionaries/en.json", "src/features/pets/data/pets-nfts.ts",
   "src/assets/sunnyside.ts", "src/features/island/plots/lib/plant.ts", "src/features/island/delivery/lib/delivery.ts", "src/lib/npcs.ts"]);
 
+const OPTIONAL = new Set(["src/features/game/types/pigFeeds.ts"]);
 async function downloadSources(dest) {
   console.log(`Descargando ${NEEDED.length} archivos de github.com/sunflower-land/sunflower-land (main)…`);
   for (const rel of NEEDED) {
     const r = await fetch(REPO_RAW + rel);
+    if (!r.ok && OPTIONAL.has(rel)) continue; // si el juego lo quita o lo mueve, solo falta esa parte
     if (!r.ok) throw new Error(`${rel}: HTTP ${r.status}`);
     const file = path.join(dest, rel);
     fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -173,6 +175,15 @@ const tierBody = block(read("events/landExpansion/choseSkill.ts"), "SKILL_POINTS
 const skillTiers = {};
 for (const m of tierBody.matchAll(/^ {2}(?:"([^"]+)"|([A-Za-z]+)):\s*{\s*1:\s*(\d+),\s*2:\s*(\d+),\s*3:\s*(\d+),?\s*}/gm)) {
   skillTiers[m[1] ?? m[2]] = { 1: Number(m[3]), 2: Number(m[4]), 3: Number(m[5]) };
+}
+// Desde el 21-10-2026 el juego ya no escribe la tabla: la calcula (getTierThresholds en choseSkill.ts). Tier 2 = suma de la
+// mitad más barata (redondeando hacia arriba) de las skills de tier 1 del árbol; tier 3 = todas las de tier 1 + 1.
+if (!Object.keys(skillTiers).length) {
+  const sum = (a) => a.reduce((s, x) => s + x, 0);
+  for (const tree of new Set(Object.values(skills).map((s) => s.tree).filter(Boolean))) {
+    const t1 = Object.values(skills).filter((s) => s.tree === tree && s.tier === 1).map((s) => s.points).sort((a, b) => a - b);
+    skillTiers[tree] = { 1: 0, 2: sum(t1.slice(0, Math.ceil(t1.length / 2))), 3: sum(t1) + 1 };
+  }
 }
 // Subir de rango una skill (getSkillUpgradeCost): puntos según su tier y tantos Ascension Shards como su tier
 const skillUpgradePoints = tsLiteral(read("types/bumpkinSkills.ts"), "UPGRADE_POINTS_BY_TIER");
@@ -542,6 +553,9 @@ function tsLiteral(src, name, consts = {}) {
     .replace(/^\s*description:.*$/gm, "")
     .replace(/new Decimal\(\s*([\d.]+)\s*\)/g, "$1")
     .replace(/\bInfinity\b/g, "null")
+    // Un valor que apunta a otra tabla (BUILDINGS.Pigpen.unlocksAtLevel, 21-10-2026) no se puede leer sin ejecutar el código:
+    // null (quien lo use lo resuelve aparte) en vez de romper toda la extracción
+    .replace(/:\s*[A-Z][A-Za-z0-9_]*(?:\.[A-Za-z0-9_]+|\[[^\]\n]+\])+\s*(?=[,}\n])/g, ": null")
     .replace(/(\d)_(?=\d{3}\b)/g, "$1") // 3_000 → 3000
     .replace(/:\s*([\d.]+(?:\s*[*+/-]\s*[\d.]+)+)\s*(?=[,}\n])/g, (_, e) => `: ${num(e)}`) // 60 * 60 * 1000
     .replace(/([{,]\s*)([A-Za-z0-9_]+)\s*:/g, '$1"$2":')
@@ -562,6 +576,26 @@ const animals = {
   loveXp: tsLiteral(read("events/landExpansion/loveAnimal.ts"), "ITEM_XP"),
   sleepHours: (num(feedSrc.match(/ANIMAL_SLEEP_DURATION\s*=\s*([^;]+);/)?.[1] || "") || 86400000) / 3600000,
 };
+// Comida de los cerdos (types/pigFeeds.ts, 21-10-2026): en ANIMAL_FOODS van sin ingredientes porque cada Slop se mezcla con
+// UNO de su lista, el que elijas, en su cantidad (getPigFeedIngredients). Se guarda la lista como foods[Slop].anyOf.
+try {
+  const src = read("types/pigFeeds.ts"), lists = {};
+  for (const m of src.matchAll(/const ([A-Z0-9_]+) = \[([\s\S]*?)\] as const/g)) lists[m[1]] = [...m[2].matchAll(/"([^"]+)"/g)].map((x) => x[1]);
+  for (const m of block(src, "PIG_FEEDS").matchAll(/^ {2}"([^"]+)":\s*{([\s\S]*?)^ {2}},?/gm)) {
+    const b = m[2], anyOf = {};
+    // ...each(2, ["Eggplant", ...]) y ...each(1, [...BASIC_FISH, "Wild Mushroom"]): todos con esa cantidad
+    for (const e of b.matchAll(/\.\.\.each\(\s*(\d+),\s*\[([\s\S]*?)\]\s*\)/g)) {
+      const items = [...e[2].matchAll(/"([^"]+)"/g)].map((x) => x[1]);
+      for (const s of e[2].matchAll(/\.\.\.([A-Z0-9_]+)/g)) items.push(...(lists[s[1]] || []));
+      for (const it of items) anyOf[it] = Number(e[1]);
+    }
+    for (const p of b.replace(/\.\.\.each\([\s\S]*?\]\s*\)/g, "").matchAll(/^\s*(?:"([^"]+)"|([A-Za-z][\w]*)):\s*(\d+),?\s*$/gm)) {
+      const k = p[1] ?? p[2];
+      if (k !== "tier") anyOf[k] = Number(p[3]);
+    }
+    if (Object.keys(anyOf).length) animals.foods[m[1]] = { ...(animals.foods[m[1]] || { type: "food", ingredients: {} }), tier: Number(b.match(/tier:\s*(\d+)/)?.[1]) || undefined, anyOf };
+  }
+} catch { /* versión sin cerdos */ }
 
 // ── Cofres y cajas (types/chests.ts): premios con su peso. Los objetos del capítulo se añaden en el juego aparte.
 const chestSrc = read("types/chests.ts");
