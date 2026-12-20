@@ -59,5 +59,10 @@
 "Sin conexión con el servidor: se reintenta solo.":"No connection to the server: it retries on its own.",
 "Su servidor está cerrado o reiniciándose. Si no vuelve en unos segundos, abre otra vez la app (acceso directo «SFL Console»). Lo que ves es de antes.":"Its server is closed or restarting. If it doesn't come back in a few seconds, open the app again (\"SFL Console\" shortcut). What you see is from before.",
 "ver los {0} pedidos (+{1})":"show all {0} orders (+{1})",
-"Primero los NPCs con algún pedido que ya puedes hacer · {0} · «ver los N pedidos» despliega todos los de ese NPC":"NPCs with an order you can already fill come first · {0} · \"show all N orders\" expands every order for that NPC"
+"Primero los NPCs con algún pedido que ya puedes hacer · {0} · «ver los N pedidos» despliega todos los de ese NPC":"NPCs with an order you can already fill come first · {0} · \"show all N orders\" expands every order for that NPC",
+"del capítulo":"from the chapter",
+"este capítulo":"this chapter",
+"· incluye {0} objeto{1} {2} de {3} (peso {4} cada uno), como hace el juego":"· includes {0} item{1} {2} of {3} (weight {4} each), as the game does",
+"de la megatienda":"from the megastore",
+"del pase":"from the pass"
 }

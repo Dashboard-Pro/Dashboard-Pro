@@ -24,6 +24,12 @@ const size = (v) => (Array.isArray(v) ? v.length : v && typeof v === "object" ? 
 
 // ¿Es aceptable el archivo nuevo? Devuelve el motivo si no lo es
 function problemWith(next, prev) {
+  const p = next.pets;
+  if (!p?.types?.Barkley || !p.categories?.Dragon || !p.energy?.Moonfur || !size(p.fetchByCategory) ||
+      ["easy", "medium", "hard"].some(k => !p.requests?.[k]?.length || p.requests[k].some(f => !(p.foodXp?.[f] > 0)))) return "faltan reglas de mascotas";
+  if (!size(next.lureTiers) || !size(next.weatherShop?.["Pest Smoker"]?.choice) || !size(next.weatherShop?.["Wildflower Lure"]?.choice) ||
+      size(next.weatherEvents) < 7 || Object.keys(next.weatherEvents).some(k => !size(next.weatherShop[k]?.ingredients))) return "faltan recetas del clima";
+  if (prev?.pets?.foodXp && size(p.foodXp) < size(prev.pets.foodXp) * 0.9) return "faltan comidas de mascotas";
   for (const k of REQUIRED) if (!size(next[k])) return `falta ${k}`;
   for (const [k, n] of Object.entries(MIN)) if (size(next[k]) < n) return `${k}: solo ${size(next[k])}`;
   if (prev) for (const k of Object.keys(MIN)) if (size(next[k]) < size(prev[k]) * 0.9) return `${k} ha encogido (${size(prev[k])} → ${size(next[k])})`;
@@ -35,9 +41,9 @@ function createGameDataUpdater({ root, log = () => {} }) {
   const state = { running: false, lastCheck: null, lastUpdate: null, lastError: null };
   const generatedAt = () => { try { return Date.parse(parse(file).generatedAt) || null; } catch { return null; } };
 
-  function run(out) {
+  function run(out, revision) {
     return new Promise((resolve, reject) => {
-      const p = spawn(process.execPath, [path.join(root, "tools", "extract-gamedata.mjs"), "--online", "--out", out], { cwd: root, stdio: ["ignore", "ignore", "pipe"] });
+      const p = spawn(process.execPath, [path.join(root, "tools", "extract-gamedata.mjs"), "--online", "--revision=" + revision, "--out", out], { cwd: root, stdio: ["ignore", "ignore", "pipe"] });
       let err = "";
       p.stderr.on("data", (c) => (err += c));
       const kill = setTimeout(() => p.kill(), 5 * 60_000);
@@ -50,14 +56,25 @@ function createGameDataUpdater({ root, log = () => {} }) {
     const at = generatedAt();
     state.lastCheck = Date.now();
     // Reciente pero de una versión anterior del extractor (le faltan datos que usan las páginas nuevas): se regenera
-    let outdated = false;
-    try { const cur = parse(file); outdated = REQUIRED.some((k) => !size(cur[k])); } catch { /* no hay archivo */ }
-    if (!force && at && !outdated && Date.now() - at < MAX_AGE_MS) return status();
+    let outdated = false, source;
+    try { const cur = parse(file); source = cur.source; outdated = Boolean(problemWith(cur)); } catch { /* no hay archivo */ }
+    if (!force && at && !outdated && Date.now() - at < 86400_000) return status();
     state.running = true;
     const tmp = path.join(root, "public", `.gamedata-${process.pid}.js`);
     try {
+      // Una consulta diaria. Si GitHub limita la API, sigue disponible la renovación semanal.
+      let revision = "main";
+      try {
+        const res = await fetch("https://api.github.com/repos/sunflower-land/sunflower-land/commits/main", {
+          signal: AbortSignal.timeout(10000), headers: { Accept: "application/vnd.github.sha" },
+        });
+        const sha = (await res.text()).trim();
+        if (res.ok && /^[a-f0-9]{40}$/.test(sha)) revision = sha;
+      } catch { /* se puede seguir leyendo raw.githubusercontent.com */ }
+      if (!force && !outdated && at && Date.now() - at < MAX_AGE_MS &&
+          (revision === "main" || source?.endsWith("@" + revision))) return status();
       log(`  Datos del juego: ${at ? "actualizando" : "descargando"} desde el repositorio oficial…`);
-      await run(tmp);
+      await run(tmp, revision);
       let prev = null;
       try { prev = parse(file); } catch { /* no había */ }
       const why = problemWith(parse(tmp), prev);

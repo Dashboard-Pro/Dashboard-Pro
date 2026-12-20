@@ -6,14 +6,6 @@
 // Ciclo real si entras cada V horas: lo que tarda en crecer, redondeado a tu próxima visita.
 const cycleH = (h, V) => (V <= 0 ? h : Math.ceil(h / V - 1e-9) * V);
 
-// Ventanas de boosts temporales (tótems, shrines, clima, buffs como Power hour): [{ name, from, to }]
-function tempWindows(farm) {
-  const out = [];
-  for (const [name, list] of Object.entries(farm.boostHistory || {})) for (const w of list || []) if (w?.from && w?.to) out.push({ name, from: toNum(w.from), to: toNum(w.to), kind: "boost" });
-  for (const [name, b] of Object.entries(farm.buffs || {})) if (b?.startedAt && b?.durationMS) out.push({ name, from: toNum(b.startedAt), to: toNum(b.startedAt) + toNum(b.durationMS), kind: "buff" });
-  return out;
-}
-
 // Velocidad medida en tu granja. El juego guarda en cada parcela/nodo cuánto tiempo le quitaron tus
 // boosts (boostedTime). Lo plantado mientras había un boost TEMPORAL activo no cuenta: si no, la
 // estrategia creería permanente un Time Warp Totem o un shrine que ya se acabó.
@@ -81,7 +73,7 @@ function boostRatios() {
 // Todos tus boosts, para el apartado "Tus boosts" de Estrategia:
 //  temporales activos (con su fin), NFTs colocados y ropa puesta con boost, skills y lo que el juego ha
 //  aplicado de verdad hace poco (boostsUsedAt).
-const CAL_ES = { doubleDelivery: "Entrega doble", fullMoon: "Luna llena", tsunami: "Tsunami", bountifulHarvest: "Cosecha abundante", unknown: "Clima por revelar", tornado: "Tornado", greatFreeze: "Gran helada", insectPlague: "Plaga", sunshower: "Lluvia de sol", fishFrenzy: "Frenesí de pesca", Sunshower: "Lluvia de sol" };
+const CAL_ES = { flood: "Inundación", heavyRains: "Lluvias intensas", beeMigration: "Migración de abejas", doubleDelivery: "Entrega doble", fullMoon: "Luna llena", tsunami: "Tsunami", bountifulHarvest: "Cosecha abundante", unknown: "Clima por revelar", tornado: "Tornado", greatFreeze: "Gran helada", insectPlague: "Plaga", sunshower: "Lluvia de sol", fishFrenzy: "Frenesí de pesca", Sunshower: "Lluvia de sol" };
 function boostInventory() {
   const f = store.farm.data, farm = f.farm, t = now();
   const world = store.worldNfts?.data?.map || {};
@@ -90,8 +82,8 @@ function boostInventory() {
   const boostOf = (name, col) => G.buffs?.[name] || world[`${col}-${(col === "wearables" ? G.wearableIds : G.itemIds)[name]}`]?.boost || "";
   const temps = tempWindows(farm).filter((w) => w.from <= t && w.to > t)
     .map((w) => ({ ...w, label: CAL_ES[w.name] || w.name, boost: boostOf(w.name, "collectibles") }));
-  const today = (farm.calendar?.dates || []).filter((d) => d.date === todayUTC() && d.name && d.name !== "unknown")
-    .map((d) => ({ name: d.name, label: CAL_ES[d.name] || d.name, to: nextUtcMidnight(t), kind: d.weather ? "clima" : "evento" }));
+  const today = calendarEvents(farm, t).filter((d) => (!d.start || d.start <= t) && d.date === todayUTC() && d.name && d.name !== "unknown")
+    .map((d) => ({ name: d.name, label: CAL_ES[d.name] || d.name, to: d.end || nextUtcMidnight(t), kind: d.weather ? "clima" : "evento" }));
   for (const d of today) if (!temps.some((x) => x.name.toLowerCase() === d.name.toLowerCase())) temps.push(d);
   const placedNames = placedCollectibles(farm);
   const placed = placedNames.map((name) => ({ name, boost: boostOf(name, "collectibles"), usedAt: toNum(used[name]) || null }))
@@ -815,8 +807,11 @@ function flowerPlan() {
   const ticket = G.chapterTickets?.[currentChapter()] || null;
   const isFlower = (n) => Boolean(G.flowerSeedOf[n]);
   const growSecs = (n) => G.flowerSeeds[G.flowerSeedOf[n]] || 0;
+  const clock = nodeClock(farm, t);
   const beds = Object.entries(farm.flowers?.flowerBeds || {}).map(([id, b]) => {
-    const f = b.flower, readyAt = f ? toNum(f.plantedAt) + growSecs(f.name) * 1000 : null;
+    const f = b.flower, start = toNum(f?.plantedAt);
+    const readyAt = !f ? null : f.baseDurationMs == null ? start + growSecs(f.name) * 1000
+      : clock("flowers", start, f);
     return { id, flower: f?.name || null, readyAt, ready: Boolean(f) && readyAt <= t };
   });
   const growing = (n) => beds.filter((b) => b.flower === n);

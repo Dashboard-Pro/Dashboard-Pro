@@ -5,6 +5,7 @@
 //   … --out <archivo>                              → escribe en ese archivo en vez de public/gamedata.js
 // Solo se leen ~20 archivos de texto (tipos y constantes); no se ejecuta nada del juego.
 
+import updater from "../cloud/gamedata-updater.js";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -12,7 +13,8 @@ import { fileURLToPath } from "node:url";
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, "..");
 
-const REPO_RAW = "https://raw.githubusercontent.com/sunflower-land/sunflower-land/main/";
+const revision = process.argv.find(a => /^--revision=[a-f0-9]{40}$/.test(a))?.split("=")[1] || "main";
+const REPO_RAW = "https://raw.githubusercontent.com/sunflower-land/sunflower-land/" + revision + "/";
 const NEEDED = [
   "types/crops.ts", "types/fruits.ts", "types/flowers.ts", "lib/constants.ts", "lib/level.ts",
   "types/index.ts", "types/bumpkin.ts", "types/bumpkinSkills.ts", "types/chapters.ts", "types/choreBoard.ts",
@@ -27,13 +29,14 @@ const NEEDED = [
   "types/animals.ts", "events/landExpansion/feedAnimal.ts", "events/landExpansion/loveAnimal.ts", "types/buildings.ts", "types/chests.ts", "types/fishing.ts", "types/game.ts",
   "types/megastore.ts", "types/tracks.ts", "types/collections.ts", "types/chapterMutants.ts", "lib/crafting.ts", "types/factionShop.ts",
   "types/withdrawables.ts", "events/landExpansion/upgradeBuilding.ts", "types/composters.ts", "events/landExpansion/startLavaPit.ts",
-  "types/floatingIsland.ts", "types/collectibles.ts", "types/calendar.ts", "events/landExpansion/buyResource.ts", "types/gifts.ts",
+  "types/floatingIsland.ts", "types/collectibles.ts", "types/calendar.ts", "types/weatherItems.ts", "types/minigameShop.ts", "types/holiday2026EventShop.ts", "events/landExpansion/buyResource.ts", "types/gifts.ts",
   "types/monuments.ts", "types/petShop.ts", "types/resources.ts",
   "types/fermentation.ts", "types/spiceRack.ts", "types/fishProcessing.ts", "types/crustaceans.ts", "types/pigFeeds.ts",
+  "types/caveRecipes.ts", "types/beetles.ts", "types/cavePatch.ts",
 ].map((f) => `src/features/game/${f}`).concat(["src/lib/i18n/dictionaries/es.json", "src/lib/i18n/dictionaries/en.json", "src/features/pets/data/pets-nfts.ts",
   "src/assets/sunnyside.ts", "src/features/island/plots/lib/plant.ts", "src/features/island/delivery/lib/delivery.ts", "src/lib/npcs.ts"]);
 
-const OPTIONAL = new Set(["src/features/game/types/pigFeeds.ts"]);
+const OPTIONAL = new Set(["src/features/game/types/holiday2026EventShop.ts", "src/features/game/types/pigFeeds.ts", "src/features/game/types/caveRecipes.ts", "src/features/game/types/beetles.ts", "src/features/game/types/cavePatch.ts"]);
 async function downloadSources(dest) {
   console.log(`Descargando ${NEEDED.length} archivos de github.com/sunflower-land/sunflower-land (main)…`);
   for (const rel of NEEDED) {
@@ -367,12 +370,14 @@ try {
   }
   const energy = {};
   for (const m of block(p, "PET_RESOURCES").matchAll(/^ {2}"?([\w ]+?)"?:\s*{\s*energy:\s*(\d+)/gm)) energy[m[1]] = Number(m[2]);
-  const requests = {};
-  for (const m of block(p, "PET_REQUESTS").matchAll(/^ {2}(\w+):\s*\[([\s\S]*?)\]/gm)) requests[m[1]] = [...m[2].matchAll(/"([^"]+)"/g)].map((x) => x[1]);
-  const requestXp = Object.fromEntries([...block(p, "PET_REQUEST_XP").matchAll(/^ {2}(\w+):\s*(\d+)/gm)].map((m) => [m[1], Number(m[2])]));
-  pets = { types: flatStr(block(p, "PET_TYPES")), categories, fetchByCategory: flatStr(block(p, "FETCHES_BY_CATEGORY")), energy, requests, requestXp };
+  const tiers = tsLiteral(p, "PET_REQUEST_FOOD_XP");
+  const requests = Object.fromEntries(Object.entries(tiers).map(([k, foods]) => [k, Object.keys(foods)]));
+  const foodXp = Object.assign({}, ...Object.values(tiers));
+  const requestXp = p.includes("LEGACY_PET_REQUEST_XP") ? tsLiteral(p, "LEGACY_PET_REQUEST_XP") : { easy: 20, medium: 100, hard: 300 };
+  const added = p.includes("PET_REQUESTS_ADDED_IN_REBALANCE") ? tsLiteral(p, "PET_REQUESTS_ADDED_IN_REBALANCE") : ["Ember-Roasted Truffle Potatoes", "Truffle Cake", "Creamy Truffle Risotto"];
+  pets = { foodXp, added, types: flatStr(block(p, "PET_TYPES")), categories, fetchByCategory: flatStr(block(p, "FETCHES_BY_CATEGORY")), energy, requests, requestXp };
 } catch (e) {
-  console.warn(`  ! sin datos de mascotas (${e.message})`);
+  throw new Error("No se pudieron leer las mascotas: " + e.message);
 }
 
 // ── Facciones: rangos por emblemas y su boost ────────────────────────────────
@@ -524,6 +529,8 @@ function parseFx(lines) {
     else if ((m = l.match(/^x([\d.]+)\s+growth time (?:for|in) (.+)$/i))) fx.push(...targets(m[2]).map((t) => ({ k: "time", t, v: Number(m[1]) })));
     else if ((m = l.match(/^x([\d.]+)\s+(.+?)\s+(?:growth|recovery|regeneration|cooldown|refill|sleep)\s+time$/i))) fx.push(...targets(m[2]).map((t) => ({ k: "time", t, v: Number(m[1]) })));
     else if ((m = l.match(/^([\d.]+)x\s+(.+?)\s+(?:growth|recovery|sleep)\s+speed$/i))) fx.push(...targets(m[2]).map((t) => ({ k: "time", t, v: 1 / Number(m[1]) })));
+    // «x1.2 Wood», «x2 Cauliflower»… = multiplicador de cantidad; se pasa a porcentaje (nov-2026: el juego cambió los textos +20%/+1 a xN)
+    else if ((m = l.match(/^x([\d.]+)\s+(.+?)(?:\s+yield)?$/i)) && Number(m[1]) > 1) fx.push(...targets(m[2]).map((t) => ({ k: "pct", t, v: Math.round((Number(m[1]) - 1) * 1000) / 10 })));
   }
   const out = fx.filter((f) => f.t && Number.isFinite(f.v) && f.v > 0 && !/ /.test(f.t.replace(/^(Merino Wool|Wild Mushroom)$/, "x")));
   if (cells && out.length) out.forEach((f) => (f.aoe = cells));
@@ -606,8 +613,11 @@ for (const name of ["BASIC_REWARDS", "RARE_REWARDS", "LUXURY_REWARDS", "BUD_BOX_
   "ADVANCED_DESERT_STREAK", "EXPERT_DESERT_STREAK", "MANEKI_NEKO_REWARDS", "FESTIVE_TREE_REWARDS", "GIFT_GIVER_REWARDS"]) {
   try { chests[name] = tsLiteral(chestSrc, name, chestConsts); } catch (e) { console.warn(`  ! cofre ${name}: ${e.message}`); }
 }
-chests.dynamic = { BASIC_REWARDS: /getChapterTrackChestRewards\(now,\s*([\d.]+)/.exec(chestSrc.slice(chestSrc.indexOf("BASIC_REWARDS")))?.[1],
-  LUXURY_REWARDS: /getChapterMegastoreChestRewards\(now,\s*([\d.]+)/.exec(chestSrc)?.[1] };
+// Objetos del capítulo que el juego añade a los cofres (getChapterTrackChestRewards / getChapterMegastoreChestRewards): su peso
+// (× CHEST_MULTIPLIER) por cofre; el dashboard calcula qué objetos son con chapterTracks, megastore y releases
+const chestDyn = (name, fn) => new RegExp(`${fn}\\(now,\\s*([\\d.]+)`).exec(chestSrc.slice(chestSrc.indexOf(`${name} =`)))?.[1];
+chests.dynamic = { mult: chestConsts.CHEST_MULTIPLIER, BASIC_REWARDS: chestDyn("BASIC_REWARDS", "getChapterTrackChestRewards"),
+  RARE_REWARDS: chestDyn("RARE_REWARDS", "getChapterTrackChestRewards"), LUXURY_REWARDS: chestDyn("LUXURY_REWARDS", "getChapterMegastoreChestRewards") };
 
 // ── Pesca (types/fishing.ts): cada pez con sus cebos, tipo, lo que le atrae (engodo) y estaciones
 const fishSrc = read("types/fishing.ts");
@@ -721,7 +731,16 @@ tryData("composters", () => ({ details: tsLiteral(read("types/composters.ts"), "
 tryData("lavaPit", () => { const src = read("events/landExpansion/startLavaPit.ts"); return { seasons: tsLiteral(src, "LAVA_PIT_REQUIREMENTS_NEW"), hours: (num(src.match(/LAVA_PIT_TIME\s*=\s*([^;]+);/)?.[1] || "") || 259200000) / 3600000 }; });
 tryData("floatingShop", () => Object.fromEntries(Object.entries(tsLiteral(read("types/floatingIsland.ts"), "FLOATING_ISLAND_SHOP_ITEMS")).map(([k, v]) => [k, { type: v.type, cost: v.cost?.items || {} }])));
 tryData("blacksmith", () => Object.fromEntries(Object.entries(tsLiteral(read("types/collectibles.ts").replace(/^\s*(?:description|boost):.*$/gm, ""), "HELIOS_BLACKSMITH_ITEMS")).map(([k, v]) => [k, { coins: v.coins || 0, items: v.ingredients || {} }])));
-tryData("weatherShop", () => tsLiteral(read("types/calendar.ts"), "WEATHER_SHOP_ITEM_COSTS"));
+tryData("holidayShop", () => tsLiteral(read("types/minigameShop.ts"), "HOLIDAY_2026_STORE"));
+if (guideData.holidayShop) tryData("holidayTiers", () =>
+  tsLiteral(read("types/holiday2026EventShop.ts").replace(/HOLIDAY_2026_STORE\[.*?\]\.cost/g, "{}"), "HOLIDAY_2026_EVENT_ITEMS"));
+const weatherSrc = read("types/weatherItems.ts");
+guideData.weatherShop = tsLiteral(weatherSrc.replace(/choice: (PEST_SMOKER_BEETLES|LURE_FLOWERS)/g, "choice: {}"), "WEATHER_ITEM_RECIPES");
+guideData.weatherEvents = tsLiteral(weatherSrc, "WEATHER_ITEM_EVENTS");
+guideData.weatherBeta = weatherSrc.includes("const BETA_WEATHER_ITEM_INGREDIENTS") ? tsLiteral(weatherSrc, "BETA_WEATHER_ITEM_INGREDIENTS") : {};
+guideData.weatherShop["Pest Smoker"].choice = tsLiteral(weatherSrc, "PEST_SMOKER_BEETLES");
+guideData.lureTiers = tsLiteral(weatherSrc, "LURE_FLOWER_TIERS");
+guideData.weatherShop["Wildflower Lure"].choice = Object.fromEntries(Object.keys(guideData.lureTiers).map(f => [f, 1]));
 tryData("nodePrices", () => tsLiteral(read("events/landExpansion/buyResource.ts"), "RESOURCE_NODE_PRICES"));
 tryData("npcDeliveryLevels", () => Object.fromEntries(Object.entries(tsLiteral(fs.readFileSync(path.join(srcRoot, "src/features/island/delivery/lib/delivery.ts"), "utf8"), "NPC_DELIVERY_LEVELS")).map(([k, v]) => [k, v.level])));
 // Nodos que trae cada expansión: se cuentan las casillas de cada LAYOUT (así lo deriva el juego en expansions.ts)
@@ -825,6 +844,46 @@ tryData("mapPieces", () => {
   return { base: tsLiteral(src, "BASE_MAP_PIECE_TRIGGERS"), chapters: tsLiteral(src, "CHAPTER_MAP_PIECE_TRIGGERS"),
     marvelChapter: tsLiteral(src, "MAP_PIECE_CHAPTERS"), difficulty: tsLiteral(src, "MAP_PUZZLE_DIFFICULTY") };
 });
+// Cueva (Cave Dwellers, nov 2026): recetas del Myco Bin, composición del parche 5×5, cultivos para Mud,
+// rareza de beetles y XP de alimentación. Si el juego cambia el nombre de alguno de estos archivos, el
+// extractor sigue (NEEDED los marca opcional).
+tryData("cave", () => {
+  const rec = read("types/caveRecipes.ts"), bee = read("types/beetles.ts"), pat = read("types/cavePatch.ts");
+  const width = Number(rec.match(/CAVE_PATCH_WIDTH\s*=\s*(\d+)/)?.[1] || 5);
+  const batchMs = num(rec.match(/CAVE_BATCH_DURATION_MS\s*=\s*([^;]+);/)?.[1] || "") || 12 * 3600 * 1000;
+  const firstMs = num(rec.match(/CAVE_FIRST_BATCH_DURATION_MS\s*=\s*([^;]+);/)?.[1] || "") || 10 * 60 * 1000;
+  const shovel = Number(rec.match(/CAVE_DIG_SHOVEL_COST\s*=\s*(\d+)/)?.[1] || 1);
+  const drill = Number(rec.match(/CAVE_DRILL_COST\s*=\s*(\d+)/)?.[1] || 1);
+  const magic = Number(pat.match(/CAVE_MAGIC_MUSHROOM_CHANCE\s*=\s*([\d.]+)/)?.[1] || 0.1);
+  const mushroomYield = Number(pat.match(/CAVE_MUSHROOM_YIELD\s*=\s*(\d+)/)?.[1] || 1);
+  const mudCrops = {};
+  for (const m of block(rec, "CAVE_MUD_CROPS").matchAll(/^\s*(?:"([^"]+)"|([A-Za-z][\w ]*)):\s*(\d+)/gm)) {
+    mudCrops[m[1] ?? m[2]] = Number(m[3]);
+  }
+  const recipes = {};
+  for (const m of block(rec, "CAVE_RECIPES").matchAll(/^ {2}(\w+):\s*\{([\s\S]*?)^ {2}\},?/gm)) {
+    const body = m[2];
+    const comp = {};
+    const compBody = body.match(/composition:\s*\{([^}]+)\}/)?.[1] || "";
+    for (const c of compBody.matchAll(/(\w+):\s*(\d+)/g)) comp[c[1]] = Number(c[2]);
+    const mult = Number(body.match(/mudYieldMultiplier:\s*(\d+)/)?.[1] || 1);
+    const ing = {};
+    const ingBody = body.match(/ingredients:\s*\{([^}]*)\}/)?.[1] || "";
+    for (const c of ingBody.matchAll(/(\w+):\s*new Decimal\((\d+)\)/g)) ing[c[1]] = Number(c[2]);
+    recipes[m[1]] = { composition: comp, mudYieldMultiplier: mult, ingredients: ing };
+  }
+  const beetles = [];
+  for (const m of block(bee, "BEETLES").matchAll(/"([^"]+)"/g)) beetles.push(m[1]);
+  const weights = {};
+  for (const m of block(pat, "BEETLE_RARITY_WEIGHTS").matchAll(/"([^"]+)":\s*(\d+)/g)) weights[m[1]] = Number(m[2]);
+  const feedXp = {};
+  for (const m of block(bee, "BEETLE_FEEDING_XP").matchAll(/"([^"]+)":\s*(\d+)/g)) feedXp[m[1]] = Number(m[2]);
+  return {
+    patchWidth: width, batchHours: batchMs / 3600000, firstBatchMinutes: firstMs / 60000,
+    shovelPerDig: shovel, drillPerDig: drill, magicMushroomChance: magic, mushroomYield,
+    mudCrops, recipes, beetles, beetleWeights: weights, beetleFeedXp: feedXp,
+  };
+});
 tryData("seedLevels", () => {
   const out = {};
   for (const f of ["types/crops.ts", "types/fruits.ts", "types/flowers.ts"]) {
@@ -835,7 +894,7 @@ tryData("seedLevels", () => {
 
 const data = {
   generatedAt: new Date().toISOString(),
-  source: online ? "github:sunflower-land/sunflower-land@main" : "copia local",
+  source: online ? "github:sunflower-land/sunflower-land@" + revision : "copia local",
   crops: entriesWithField(block(crops, "CROPS"), "harvestSeconds"),
   greenhouseCrops: entriesWithField(block(crops, "GREENHOUSE_CROPS"), "harvestSeconds"),
   fruitSeeds: entriesWithField(block(fruits, "PATCH_FRUIT_SEEDS"), "plantSeconds"),
@@ -903,6 +962,8 @@ const data = {
 };
 
 // --out <archivo>: escribir en otro sitio (el actualizador automático genera aparte y valida antes de sustituir)
+const problem = updater.problemWith(data);
+if (problem) throw new Error(problem);
 const outArg = process.argv.indexOf("--out");
 const out = outArg > 0 ? path.resolve(process.argv[outArg + 1]) : path.join(root, "public", "gamedata.js");
 fs.writeFileSync(

@@ -19,9 +19,36 @@ const SEASON_ES2 = { spring: "primavera", summer: "verano", autumn: "otoño", wi
 const FISH_TYPE_ES = { basic: "Básico", advanced: "Avanzado", expert: "Experto", "marine marvel": "Maravilla marina", chapter: "Del capítulo" };
 const refPrice = (name) => (has("activity") ? (name === "Gem" ? flowerPerGem() : priceBook()(name).v) : null);
 
+// Objetos del capítulo en curso que el juego mete en los cofres (chests.ts):
+// · básico y raro: cada objeto del pase (desde Crabs and Traps) que ya se puede retirar, sin llaves, relojes, cajas ni tickets;
+// · lujo: cada objeto básico de la megatienda del capítulo con lanzamiento, sin los de boost de tickets ni relojes de arena.
+function chapterChestRewards(key) {
+  const D = G.chests?.dynamic || {}, w = Number(D[key]) * (D.mult || 900);
+  const ch = currentChapter();
+  if (!w || !ch || !G.chapters?.[ch]) return [];
+  const isNft = (n) => G.wearableIds?.[n] != null || (G.nftCollectibles || []).includes(n);
+  const wearable = (n) => G.wearableIds?.[n] != null;
+  const row = (n) => ({ ...(wearable(n) ? { wearables: { [n]: 1 } } : { items: { [n]: 1 } }), weighting: w, chapter: true });
+  if (key === "LUXURY_REWARDS") {
+    const skip = new Set(G.chapterBoosts?.[ch] || []);
+    return (G.megastore?.[ch] || []).filter((it) => it.tier === "basic" && (it.type === "collectible" || it.type === "wearable")
+      && !skip.has(it.name) && !/Hourglass$/.test(it.name) && G.releases?.[it.name]).map((it) => row(it.name));
+  }
+  const crabs = G.chapters["Crabs and Traps"]?.start;
+  if (crabs && G.chapters[ch].start < crabs) return [];
+  const names = new Set();
+  for (const m of G.chapterTracks?.[ch] || []) for (const side of [m.free, m.premium]) {
+    for (const n of [...Object.keys(side?.items || {}), ...Object.keys(side?.wearables || {})]) {
+      if (isNft(n) && !/Key$|Hourglass$|Box$|Ticket$/.test(n) && G.releases?.[n]?.withdraw) names.add(n);
+    }
+  }
+  return [...names].map(row);
+}
+
 function wRefChests() {
   const key = S.refChest in CHEST_ES ? S.refChest : "BASIC_REWARDS";
-  const list = G.chests?.[key] || [];
+  const extra = chapterChestRewards(key);
+  const list = [...(G.chests?.[key] || []), ...extra];
   const total = list.reduce((a, r) => a + toNum(r.weighting), 0);
   const rows = list.map((r) => {
     const parts = [];
@@ -29,21 +56,21 @@ function wRefChests() {
     for (const [n, q] of Object.entries(r.items || {})) { const p = refPrice(n); parts.push({ name: n, q, v: p == null ? null : p * q }); }
     for (const [n, q] of Object.entries(r.wearables || {})) { const p = refPrice(n); parts.push({ name: n, q, v: p == null ? null : p * q }); }
     const v = parts.some((p) => p.v == null) ? null : parts.reduce((a, p) => a + p.v, 0);
-    return { parts, p: total ? toNum(r.weighting) / total : 0, v };
+    return { parts, p: total ? toNum(r.weighting) / total : 0, v, chapter: r.chapter };
   }).sort((a, b) => b.p - a.p);
   const ev = rows.every((r) => r.v != null) ? rows.reduce((a, r) => a + r.p * r.v, 0) : rows.filter((r) => r.v != null).reduce((a, r) => a + r.p * r.v, 0);
   const known = rows.filter((r) => r.v != null).reduce((a, r) => a + r.p, 0);
   const seg = `<div class="seg ref-seg">${Object.entries(CHEST_ES).filter(([k]) => G.chests?.[k]).map(([k, [l]]) => `<button data-act="refchest:${k}" class="${k === key ? "on" : ""}">${l}</button>`).join("")}</div>`;
-  const dyn = G.chests?.dynamic?.[key];
+  const dyn = G.chests?.dynamic?.[key], ch = currentChapter();
   return `${seg}<div class="kstrip">
       ${Kcell("Premios posibles", fmt(rows.length, 0), CHEST_ES[key][1])}
       ${Kcell("Valor medio", has("activity") ? `${fmt(ev, 2)} <small>FLOWER</small>` : "—", known < 0.999 ? `solo el ${fmt(known * 100, 0)}% con precio` : "por cofre, a precios de hoy", "sun")}
     </div>
     <div class="tbl-wrap"><table class="tbl"><thead><tr><th>Premio</th><th class="r">Probabilidad</th><th class="r">Valor</th><th class="r">Aporta a la media</th></tr></thead><tbody>
-      ${rows.map((r) => `<tr><td>${r.parts.map((p) => `<span class="ref-it">${p.name === "coins" ? Gi("Coins", 16, "coin") : Gi(p.name, 16)} ${fmt(p.q, 0)} ${esc(p.name === "coins" ? "coins" : p.name)}</span>`).join(" + ")}</td>
+      ${rows.map((r) => `<tr><td>${r.parts.map((p) => `<span class="ref-it">${p.name === "coins" ? Gi("Coins", 16, "coin") : Gi(p.name, 16)} ${fmt(p.q, 0)} ${esc(p.name === "coins" ? "coins" : p.name)}</span>`).join(" + ")}${r.chapter ? ` <span class="tag sun">del capítulo</span>` : ""}</td>
         <td class="r mono">${fmt(r.p * 100, r.p < 0.01 ? 2 : 1)}%</td><td class="r mono">${r.v == null ? "—" : fmt(r.v, 3)}</td><td class="r mono">${r.v == null ? "—" : fmt(r.v * r.p, 3)}</td></tr>`).join("")}
     </tbody></table></div>
-    <div class="mod-f"><span>Pesos sacados del código del juego${dyn ? ` · además, cada objeto ${key === "LUXURY_REWARDS" ? "de la megatienda" : "del pase"} del capítulo entra con peso ${dyn} (baja un poco el resto)` : ""}</span><span>gemas al precio de la tienda · coins a ${fmt(coinRate(), 0)}/FLOWER</span></div>`;
+    <div class="mod-f"><span>Pesos sacados del código del juego${dyn ? ` · incluye ${extra.length} objeto${extra.length === 1 ? "" : "s"} ${key === "LUXURY_REWARDS" ? "de la megatienda" : "del pase"} de ${esc(ch || "este capítulo")} (peso ${fmt(Number(dyn), 1)} cada uno), como hace el juego` : ""}</span><span>gemas al precio de la tienda · coins a ${fmt(coinRate(), 0)}/FLOWER</span></div>`;
 }
 
 function wRefSeeds() {

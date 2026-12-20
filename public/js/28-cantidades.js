@@ -3,7 +3,7 @@
 // getOilDropAmount, harvest.ts getCropYieldAmount (+ getMultiplicativeCropYield), fruitHarvested.ts getFruitYield y
 // harvestGreenHouse.ts getGreenhouseCropYieldAmount. Las probabilidades (prngChance) cuentan por su valor esperado: "avg";
 // "min" = sin suerte y "max" = con toda. Las zonas de efecto se miran parcela a parcela / nodo a nodo (isWithinAOE) y se
-// promedia. Fuera: abonos y enjambres (son de cada siembra) y eventos del calendario (son de un día).
+// promedia. Fuera: abonos y enjambres (son de cada siembra) y eventos sin pronóstico.
 // Da el mismo formato que daba sfl.world (/v1/land/:id): { resources: { wood: { min, max, avg } }, crops, fruits, greenhouse }.
 "use strict";
 
@@ -12,9 +12,200 @@ const YIELD_FACTION = { bumpkins: ["Bumpkin Shield", "Bumpkin Quiver"], goblins:
 const YIELD_ISLANDS = ["basic", "spring", "desert", "volcano"]; // ISLAND_EXPANSIONS: lo que va después cuenta como volcán o más
 const FULL_MOON_FRUITS = ["Celestine", "Lunara", "Duskberry"];
 
+// El pronóstico incluye la semana anterior. Los eventos futuros no alteran los relojes.
+function weatherIntervals(farm, t) {
+  if (farm.island?.type === "basic" || !farm.weather?.forecast?.length) return [];
+  const events = farm.weather.forecast;
+  const groups = [farm.collectibles, farm.home?.collectibles, ...Object.values(farm.interior || {}).map(l => l?.collectibles)];
+  const placed = name => groups.flatMap(g => g?.[name] || []).filter(p => p.coordinates);
+  const history = name => farm.boostHistory?.[name] || [];
+  const guardianAt = at => {
+    const week = Math.max(0, Math.floor((at - Date.UTC(2024, 11, 16)) / 604800000));
+    return ["Spring", "Summer", "Autumn", "Winter"][week % 4] + " Guardian";
+  };
+  const covered = (list, at) => list.some(w => w.from <= at && at < w.to);
+  const blessedAtStart = e => placed(guardianAt(e.startAt)).some(p => toNum(p.placedAt) <= e.startAt) ||
+    covered(history(guardianAt(e.startAt)), e.startAt);
+  const guarded = e => ["flood", "greatFreeze", "tornado", "insectPlague"].includes(e.name) && blessedAtStart(e);
+  const result = [];
+  for (const e of events) {
+    const start = +e.startAt, end = +e.endAt;
+    if (!(start <= t && end > start) || guarded(e)) continue;
+    const guardian = guardianAt(start);
+    const daily = start >= Date.UTC(2026, 11, toNum(farm.inventory?.["Beta Pass"]) ? 21 : 28);
+    if (e.name === "bountifulHarvest") {
+      const blessed = blessedAtStart(e);
+      result.push({ from: start, to: end, harvest: (daily ? 1 : 0.4) * (blessed ? 2 : 1) });
+      continue;
+    }
+    const item = Object.keys(G.weatherEvents || {}).find(k => G.weatherEvents[k] === e.name);
+    if (!item) continue;
+    const covers = [...history(item)];
+    for (const p of placed(item)) {
+      const from = Math.max(toNum(p.placedAt), toNum(p.weatherCheckedUntil));
+      const used = p.usedUntil ?? events.find(x => x.name === e.name && x.endAt > from && !guarded(x))?.endAt;
+      if (+used === end) covers.push({ from: toNum(p.placedAt), to: end });
+    }
+    const guards = [...history(guardian), ...placed(guardian).map(p => ({ from: toNum(p.placedAt), to: Infinity }))];
+    const cuts = [start, end, ...[...guards, ...covers].flatMap(w => [+w.from, +w.to]).filter(x => start < x && x < end && x <= t)].sort((a,b) => a-b);
+    for (let i = 1; i < cuts.length; i++) {
+      const from = cuts[i-1], to = cuts[i];
+      if (from === to) continue;
+      const active = covered(covers, from), blessed = covered(guards, from);
+      if (e.name === "beeMigration") {
+        const tier = G.lureTiers?.[farm.weather.lureFlower] || 1;
+        const lure = active ? [0, 1.25, 1.3, 1.4, 1.5][tier] * (blessed ? (daily ? 2 : 1.5) : 1) : 0;
+        result.push({ from, to, honey: lure + (daily ? (blessed ? 1 : 0.5) : (blessed ? 0.3 : 0.2)) });
+      } else if (e.name === "heavyRains") {
+        const rain = [-0.2, 0, 0.2, 0.3][2 * Number(active) + Number(blessed)];
+        result.push({ from, to, rain });
+      } else if (e.name === "sunshower") {
+        result.push({ from, to, cropsOnly: true, speed: (daily ? [2,3,4] : [1.3,1.6,2])[Number(active) + Number(blessed)] });
+      } else if (!active) {
+        result.push({ from, to, threat: e.name, start, ...(e.name === "flood" ? { speed: 0.5, flood: true } : {}) });
+      }
+    }
+  }
+  return result.sort((a,b) => a.from - b.from);
+}
+
+// Duraciones de collectibleBuilt.ts. El juego archiva las renovaciones en boostHistory.
+const TEMP_HOURS = { "Time Warp Totem": 4, "Super Totem": 168, "Gourmet Hourglass": 6,
+  "Harvest Hourglass": 9, "Timber Hourglass": 4, "Ore Hourglass": 5, "Orchard Hourglass": 8,
+  "Blossom Hourglass": 12, "Fisher's Hourglass": 4, "Legendary Shrine": 24, "Trading Shrine": 720, "Obsidian Shrine": 336 };
+function tempEnd(name, p) {
+  const hours = TEMP_HOURS[name] ?? (name.endsWith(" Shrine") ? 168 : 0);
+  return hours && p.createdAt != null ? Math.min(+p.createdAt + hours * 3600000 + toNum(p.extendedMs), p.removedAt ?? Infinity) : 0;
+}
+function tempWindows(farm) {
+  const out = [];
+  const add = (name, from, to, kind = "boost") => {
+    if (+to > +from) out.push({ name, from: +from, to: +to, kind });
+  };
+  for (const [name, list] of Object.entries(farm.boostHistory || {})) for (const w of list || []) {
+    if (name === "Power hour" && +w.from === +farm.buffs?.[name]?.startedAt) continue;
+    add(name, w.from, w.to);
+  }
+  for (const [name, b] of Object.entries(farm.buffs || {})) if (b?.durationMS) add(name, b.startedAt, +b.startedAt + +b.durationMS, "buff");
+  for (const group of [farm.collectibles, farm.home?.collectibles, ...Object.values(farm.interior || {}).map(l => l?.collectibles)]) {
+    for (const [name, list] of Object.entries(group || {})) {
+      if (!TEMP_HOURS[name] && !name.endsWith(" Shrine")) continue;
+      for (const p of list || []) add(name, p.createdAt, tempEnd(name, p));
+    }
+  }
+  const merged = [];
+  for (const w of out.sort((a,b) => a.name.localeCompare(b.name) || a.from - b.from)) {
+    const last = merged.at(-1);
+    if (last?.name === w.name && last.to >= w.from) last.to = Math.max(last.to, w.to);
+    else merged.push(w);
+  }
+  return merged;
+}
+
+// En cada tramo se multiplican los efectos distintos. Los dos tótems comparten un solo factor.
+function segmentSpeed(active, at) {
+  let speed = 1;
+  const seen = new Set();
+  for (const w of active) {
+    if (w.from > at || w.to <= at || (w.group && seen.has(w.group))) continue;
+    speed *= w.speed;
+    if (w.group) seen.add(w.group);
+  }
+  return speed;
+}
+function elapsedWork(start, end, windows) {
+  const cuts = [start, ...windows.flatMap(w => [w.from, w.to]).filter(x => start < x && x < end), end].sort((a,b) => a-b);
+  return cuts.slice(1).reduce((sum, to, i) => sum + (to - cuts[i]) * segmentSpeed(windows, cuts[i]), 0);
+}
+function weatherReady(start, ready, windows, crop) {
+  const active = windows.filter(w => w.speed && (!w.cropsOnly || crop) && w.to > start && w.from < w.to);
+  let left = ready - start, at = start;
+  if (!active.length || left <= 0) return ready;
+  const cuts = [...new Set(active.flatMap(w => [w.from, w.to]).filter(x => x > start))].sort((a,b) => a-b);
+  for (const end of cuts) {
+    const speed = segmentSpeed(active, at);
+    const work = (end - at) * speed;
+    if (left <= work) return at + left / speed;
+    left -= work;
+    at = end;
+  }
+  return at + left;
+}
+
+const TOTEM_SPEEDS = { "Time Warp Totem": 2, "Super Totem": 2 };
+const METAL_SPEEDS = { ...TOTEM_SPEEDS, "Mole Shrine": 1.35, "Ore Hourglass": 2 };
+const NODE_SPEEDS = {
+  cooking: { ...TOTEM_SPEEDS, "Gourmet Hourglass": 2, "Legendary Shrine": 2, "Boar Shrine": 1.25 },
+  crops: { ...TOTEM_SPEEDS, "Power hour": 2, "Harvest Hourglass": 1.35, "Sparrow Shrine": 1.35 },
+  trees: { ...TOTEM_SPEEDS, "Timber Hourglass": 1.35, "Badger Shrine": 1.35 },
+  stones: { ...TOTEM_SPEEDS, "Ore Hourglass": 2, "Badger Shrine": 1.35 },
+  iron: METAL_SPEEDS, gold: METAL_SPEEDS, crimstones: { "Mole Shrine": 1.35 },
+  fruits: { ...TOTEM_SPEEDS, "Orchard Hourglass": 1.35, "Toucan Shrine": 1.35 },
+  flowers: { "Blossom Hourglass": 1.35, "Moth Shrine": 1.35 }, oil: { "Stag Shrine": 1.35 },
+  greenhouse: { ...TOTEM_SPEEDS, "Tortoise Shrine": 1.5, "Harvest Hourglass": 1.35 },
+  grape: { ...TOTEM_SPEEDS, "Tortoise Shrine": 1.5, "Orchard Hourglass": 1.35 },
+  Chicken: { "Bantam Shrine": 1.35 }, Sheep: { "Collie Shrine": 1.35 }, Cow: { "Collie Shrine": 1.35 },
+};
+// El aceite moderno se consume por trabajo, el antiguo por tiempo real (cookingReadiness.ts).
+function cookingQueue(farm, name, building, t) {
+  const legacyRate = { "Fire Pit": 1.25, Kitchen: 6.75, "Smoothie Shack": 11.5, Bakery: 15.5, Deli: 20 }[name];
+  const queue = building.crafting || [];
+  if (!legacyRate || !queue.length) return queue;
+  const windows = speedWindows(tempWindows(farm).filter(w => w.from <= t), NODE_SPEEDS.cooking);
+  let tank = building.oilSettledAt == null ? 0 : toNum(building.oil), previous;
+  return queue.map(p => {
+    const start = p.startedAt ?? previous, work = p.baseDurationMs;
+    if (start == null || work == null) { previous = p.readyAt; return p; }
+    let boosts = windows;
+    if (tank > 0 && p.oilBoost != null && p.oilBoost < 1) {
+      const from = Math.max(start, building.oilSettledAt), speed = 1 / (1 - p.oilBoost);
+      if (p.oilRate == null) {
+        const to = from + tank * 86400000 / legacyRate;
+        boosts = [...windows, { from, to, speed }];
+        const end = weatherReady(start, start + work, boosts);
+        tank -= Math.max(0, Math.min(end, to) - from) * legacyRate / 86400000;
+      } else if (p.oilRate > 0) {
+        const done = from > start ? elapsedWork(start, from, windows) : 0;
+        const fuel = Math.max(0, Math.min(work - done, tank * 86400000 / p.oilRate));
+        const to = weatherReady(from, from + fuel / speed, windows);
+        boosts = [...windows, { from, to, speed }];
+        tank -= fuel * p.oilRate / 86400000;
+      }
+    }
+    previous = weatherReady(start, start + work, boosts);
+    return { ...p, startedAt: start, readyAt: previous };
+  });
+}
+function speedWindows(boosts, rates) {
+  return boosts.filter(w => rates[w.name]).map(w => ({ ...w, speed: rates[w.name],
+    group: TOTEM_SPEEDS[w.name] ? "totem" : w.name }));
+}
+function nodeClock(farm, t) {
+  const weather = weatherIntervals(farm, t).filter(w => w.speed);
+  const boosts = tempWindows(farm).filter(w => w.from <= t);
+  const cache = new Map();
+  return (kind, start, part, fert) => {
+    if (kind === "greenhouse" && part.name === "Grape") kind = "grape";
+    if (!cache.has(kind)) {
+      const rates = NODE_SPEEDS[kind] || {};
+      const windows = speedWindows(boosts, rates);
+      if (["crops","fruits","flowers","trees","stones","iron","gold","crimstones","sunstones","oil"].includes(kind)) windows.push(...weather);
+      cache.set(kind, windows);
+    }
+    let windows = cache.get(kind);
+    const speed = kind === "crops" && ["Rapid Root", "Sproutroot Surprise"].includes(fert?.name) ? 2 :
+      kind === "fruits" && fert?.name === "Turbofruit Mix" ? 1.25 :
+      ["greenhouse", "grape"].includes(kind) && fert?.name === "Greenhouse Glow" ? 1.25 : 0;
+    if (speed && fert.fertilisedAt != null && +fert.fertilisedAt <= t)
+      windows = [...windows, { from: +fert.fertilisedAt, to: Number.MAX_SAFE_INTEGER, speed }];
+    return weatherReady(+start, +start + +part.baseDurationMs, windows, kind === "crops");
+  };
+}
+
 // Lo que tiene la granja, como lo mira el juego (isCollectibleBuilt, isCollectibleOnFarm, isWearableActive…)
 function yieldCtx(farm) {
   const t = now(), skills = farm.bumpkin?.skills || {};
+  const weather = weatherIntervals(farm, t).find(w => w.from <= t && t < w.to);
   const ready = (it) => it && it.coordinates && toNum(it.readyAt) <= t && !it.used;
   const groups = [farm.collectibles, farm.home?.collectibles, ...Object.values(farm.interior || {}).map((l) => l?.collectibles)];
   const builtSet = new Set();
@@ -28,7 +219,7 @@ function yieldCtx(farm) {
   // Buds colocados: el mejor para cada recurso (getBudYieldBoosts)
   const buds = Object.values(farm.buds || {}).filter((b) => b?.coordinates);
   return {
-    farm, skills,
+    farm, skills, rain: weather?.rain || 0, harvest: weather?.harvest || 0,
     built: (n) => builtSet.has(n),
     onFarm: (n) => (farm.collectibles?.[n] || []).some(ready),
     at: (n) => (farm.collectibles?.[n] || []).find(ready)?.coordinates || null,
@@ -259,7 +450,7 @@ function yCrop(c, crop, plot, mode) {
   if (c.lvl("Acre Farm")) { if (kind === "advanced") a += c.rank("Acre Farm", "buff"); if (kind === "medium" || kind === "basic") a -= c.rank("Acre Farm", "debuff"); }
   if (c.lvl("Hectare Farm")) { if (kind === "medium" || kind === "basic") a += c.rank("Hectare Farm", "buff"); if (kind === "advanced") a -= c.rank("Hectare Farm", "debuff"); }
   if (crop === "Onion" && c.built("Giant Onion")) a += 3;
-  return a;
+  return Math.max(0, a + c.rain + c.harvest);
 }
 // ── Frutas (getFruitYield) ──
 function yFruit(c, name, mode) {
@@ -286,7 +477,7 @@ function yFruit(c, name, mode) {
   if (name === "Grape" && c.worn("Grape Pants")) a += 0.2;
   if (c.lvl("Zesty Vibes") && !isGhFruit(name)) a += name === "Tomato" || name === "Lemon" ? c.rank("Zesty Vibes", "buff") : -c.rank("Zesty Vibes", "debuff");
   if (c.temp("Legendary Shrine")) a += 1;
-  return a;
+  return a + c.harvest;
 }
 // ── Invernadero (getGreenhouseCropYieldAmount) ──
 function yGreenhouse(c, name, mode) {
@@ -312,6 +503,10 @@ function nextNodeYield(kind, node, farm) {
   if (!node || !farm) return null;
   const c = yieldCtx(farm);
   // El "amount" que guardan algunos nodos es de versiones antiguas: el juego ya calcula al perforar/picar (drillOilReserve.ts)
+  if (kind === "fruits" && node.fruit) {
+    const mix = ["Fruitful Blend", "Turbofruit Mix"].includes(node.fertiliser?.name);
+    return yFruit(c, node.fruit.name, "avg") + (mix ? 0.1 * (c.rank("Fruitful Bounty") || 1) : 0);
+  }
   if (kind === "oil") return yOil(c, node, (toNum(node.drilled) + 1) % 3 === 0 ? "max" : "min");
   if (kind === "crimstones") return yCrim(c, node, toNum(node.minesLeft) === 1 ? "max" : "min");
   if (kind === "trees") return yWood(c, node, "avg");
@@ -352,4 +547,4 @@ function farmYields(farm) {
 }
 
 // Para los tests en Node (tools/check.js): ahí G, toNum, now… se definen como globales antes de cargarlo
-if (typeof module !== "undefined") module.exports = { farmYields, yieldCtx, aoeHits, nextNodeYield };
+if (typeof module !== "undefined") module.exports = { cookingQueue, nodeClock, tempWindows, weatherIntervals, weatherReady, farmYields, yieldCtx, aoeHits, nextNodeYield };

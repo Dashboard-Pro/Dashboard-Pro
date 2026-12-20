@@ -351,11 +351,24 @@ function orderBoosts(o, farm, doneToday, double) {
 }
 
 const todayUTC = () => new Date(now()).toISOString().slice(0, 10);
-function calendarEvents() {
-  const dates = store.farm.data.farm.calendar?.dates || [];
+function calendarEvents(farm = store.farm.data.farm, t = now()) {
+  const dates = [...(farm.calendar?.dates || [])];
+  for (const key of ["forecast", "overlays"]) {
+    for (const e of (farm.island?.type === "basic" ? [] : farm.weather?.[key] || [])) {
+      const start = toTs(e.startAt), end = toTs(e.endAt);
+      if (!start || !(end > Math.max(t, start))) continue;
+      const date = new Date(Math.max(start, t)).toISOString().slice(0, 10);
+      const weather = key === "forecast" && !["doubleDelivery", "fullMoon"].includes(e.name);
+      for (let i = dates.length - 1; i >= 0; i--) {
+        const d = dates[i];
+        if (d.date >= date && Date.parse(d.date) < end && (d.name === e.name || (weather && d.weather))) dates.splice(i, 1);
+      }
+      dates.push({ name: e.name, date, weather, start, end });
+    }
+  }
   return dates.filter((d) => d.date >= todayUTC()).sort((a, b) => a.date.localeCompare(b.date));
 }
-const isDoubleToday = () => calendarEvents().some((d) => d.date === todayUTC() && d.name === "doubleDelivery");
+const isDoubleToday = () => calendarEvents().some((d) => d.date === todayUTC() && (!d.start || d.start <= now()) && d.name === "doubleDelivery");
 
 // Coleccionables colocados en cualquier sitio: la granja, la casa antigua (home) y el interior de la casa
 // (interior.ground y demás plantas). El juego los cuenta todos como "construidos" para sus boosts.

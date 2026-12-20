@@ -424,8 +424,18 @@ function petDefs() {
     { name: "Paw Aura", kind: "bool", auto: worn.has("Paw Aura"), group: "Utilidad", tip: "alimentar no gasta la comida" },
   ];
 }
+function petMealRules(pet, v) {
+  const L = pet.level;
+  // Peticiones al día por dificultad (getPetFoodRequests)
+  const per = pet.nft ? (L < 30 ? { easy: 1, medium: 1, hard: 1 } : L < 200 ? { easy: 1, medium: 2, hard: 1 } : { easy: 1, medium: 2, hard: 2 })
+    : (L < 10 ? { easy: 1, medium: 1, hard: 0 } : { easy: 1, medium: 1, hard: 1 });
+  const energyOf = (base) => (base + (L >= 5 ? 5 : 0) + (L >= 35 ? 5 : 0) + (L >= 75 ? 5 : 0)) * (pet.nft ? PET_AURA[pet.aura] || 1 : 1) + (v["Walrus Onesie"] ? 5 : 0);
+  const xpOf = (base, diff) => base * (1 + (L >= 27 ? 0.1 : 0) + (pet.nft && L >= 40 ? 0.15 : 0) + (pet.nft && L >= 85 ? 0.25 : 0))
+    + (v["Hound Shrine"] ? 100 : 0) + (v["Pet Bowls"] ? 10 : 0) + (v["Beast Shoes"] ? (diff === "medium" ? 100 : diff === "hard" ? 250 : 0) : 0) + (pet.nft ? PET_BIB[pet.bib] || 0 : 0);
+  return { per, energyOf, xpOf };
+}
 function petCalcModel(v) {
-  const P = G.pets || {}, farm = gFarm();
+  const farm = gFarm(), P = petRules(farm);
   const mine = farm ? petModel() : [];
   // Por defecto tu primera mascota; "calc" = la calculadora libre
   const sel = S.gpPet === "calc" ? null : mine.find((p) => String(p.id ?? p.name) === S.gpPet) || mine[0] || null;
@@ -433,13 +443,9 @@ function petCalcModel(v) {
   const pet = sel ? { name: sel.name, type: sel.type, level: sel.L.lvl, nft: sel.nft, aura: sel.traits?.aura || "No Aura", bib: sel.traits?.bib || "Baby Bib", xp: toNum(sel.experience) }
     : { name: null, type: c.type, level: Math.max(1, Math.floor(toNum(c.level)) || 1), nft: Boolean(c.nft), aura: c.nft ? c.aura : "No Aura", bib: c.nft ? c.bib : "Baby Bib", xp: 50 * (Math.max(1, toNum(c.level)) - 1) * Math.max(1, toNum(c.level)) };
   const L = pet.level;
-  // Peticiones al día por dificultad (getPetFoodRequests)
-  const per = pet.nft ? (L < 30 ? { easy: 1, medium: 1, hard: 1 } : L < 200 ? { easy: 1, medium: 2, hard: 1 } : Object.fromEntries(Object.entries(P.requests || {}).map(([k, l]) => [k, l.length])))
-    : (L < 10 ? { easy: 1, medium: 1, hard: 0 } : { easy: 1, medium: 1, hard: 1 });
-  const energyOf = (base) => (base + (L >= 5 ? 5 : 0) + (L >= 35 ? 5 : 0) + (L >= 75 ? 5 : 0)) * (pet.nft ? PET_AURA[pet.aura] || 1 : 1) + (v["Walrus Onesie"] ? 5 : 0);
-  const xpOf = (base, diff) => base * (1 + (L >= 27 ? 0.1 : 0) + (pet.nft && L >= 40 ? 0.15 : 0) + (pet.nft && L >= 85 ? 0.25 : 0))
-    + (v["Hound Shrine"] ? 100 : 0) + (v["Pet Bowls"] ? 10 : 0) + (v["Beast Shoes"] ? (diff === "medium" ? 100 : diff === "hard" ? 250 : 0) : 0) + (pet.nft ? PET_BIB[pet.bib] || 0 : 0);
-  const diffs = Object.entries(P.requestXp || {}).map(([diff, base]) => {
+  const { per, energyOf, xpOf } = petMealRules(pet, v);
+  const diffs = Object.entries(P.requests || {}).map(([diff, pool]) => {
+    const base = P.foodXp ? pool.reduce((sum, food) => sum + P.foodXp[food], 0) / pool.length : P.requestXp[diff];
     const foods = (P.requests?.[diff] || []).map((f) => ({ f, v: gPrice(f) })).filter((x) => x.v != null);
     const avg = foods.length ? foods.reduce((s, x) => s + x.v, 0) / foods.length : null;
     return { diff, n: per[diff] || 0, energy: energyOf(base), xp: xpOf(base, diff), cost: v["Paw Aura"] ? 0 : avg, priced: foods.length, total: (P.requests?.[diff] || []).length };

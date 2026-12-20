@@ -13,7 +13,7 @@ const slug = process.argv[2] || "Dashboard-Pro/Dashboard-Pro";
 const remote = `https://github.com/${slug}.git`;
 const dest = path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), ".local", "share"), "sfl-dashboard-publico", slug.replace("/", "_"));
 // Lo que NO sale: tus datos y las notas o guías personales
-const EXCLUDE = [/^data\//, /^CLAUDE\.md$/, /^ROADMAP\.md$/, /^MACBOOK\.md$/, /^WINDOWS\.md$/, /^DESPLIEGUE\.md$/];
+const EXCLUDE = [/^(?:.*\/)?(?:AGENTS\.md|config\.json|\.env(?:\..*)?)$/i, /^data\//, /^CLAUDE\.md$/, /^ROADMAP\.md$/, /^MACBOOK\.md$/, /^WINDOWS\.md$/, /^DESPLIEGUE\.md$/];
 
 const git = (args, cwd = root, opts = {}) => execFileSync("git", args, { cwd, encoding: "utf8", maxBuffer: 64 * 1024 * 1024, ...opts });
 

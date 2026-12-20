@@ -21,7 +21,7 @@ function gameDataText() {
   // El servidor los regenera solo si tienen más de 7 días (cloud/gamedata-updater.js); aquí, estado y botón
   const u = store.status?.data?.gameData;
   const newer = u?.generatedAt && u.generatedAt > at + 60_000;
-  return `<span data-tip="${esc(`Datos del juego|Tiempos, recetas, skills, iconos y tickets extraídos del código del juego (${G.source || "copia local"}). Se actualizan solos cada semana; puedes forzarlo aquí.|${u?.lastCheck ? `última comprobación ${ago(u.lastCheck)}` : ""}`)}">${txt}</span>${days > 14 ? ` <span class="tag red">desactualizado</span>` : ""}
+  return `<span data-tip="${esc(`Datos del juego|Tiempos, recetas, skills, iconos y tickets extraídos del código del juego (${G.source || "copia local"}). Se comprueban a diario en GitHub. Puedes actualizarlos aquí.|${u?.lastCheck ? `última comprobación ${ago(u.lastCheck)}` : ""}`)}">${txt}</span>${days > 14 ? ` <span class="tag red">desactualizado</span>` : ""}
     ${u?.running ? ` <span class="tag sun">actualizando…</span>` : newer ? ` <a class="tag green" href="" onclick="location.reload();return false">hay datos nuevos: recarga</a>` : ` <button class="btn sm ghost" data-gamedata="update">Actualizar</button>`}
     ${u?.lastError ? `<div class="ctx down">${esc(u.lastError.message)}</div>` : ""}`;
 }

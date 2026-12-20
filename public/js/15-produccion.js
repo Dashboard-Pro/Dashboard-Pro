@@ -156,7 +156,10 @@ function prodLines() {
   // Flores: no se venden en el mercado; valen por la miel que hace su colmena mientras crecen
   const beds = placedNodes(farm.flowers?.flowerBeds).length, hives = placedNodes(farm.beehives).length;
   if (beds && hives) {
-    const rate = 1 + Object.entries(HONEY_RATE).reduce((a, [k, v]) => a + (own.has(k) ? v : 0), 0);
+    const instant = now();
+    const weather = weatherIntervals(farm, instant).find(w => w.from <= instant && instant < w.to);
+    const baseRate = 1 + Object.entries(HONEY_RATE).reduce((a, [k, v]) => a + (own.has(k) ? v : 0), 0);
+    const rate = (baseRate + (weather?.honey || 0)) * (weather?.flood ? 0.5 : 1);
     for (const [seed, secs] of Object.entries(G.flowerSeeds || {})) {
       const cross = Object.entries(G.crossBreedAmounts?.[seed] || {}).map(([ing, q]) => ({ ing, q, v: (p(ing) ?? Infinity) * q })).sort((a, b) => a.v - b.v)[0];
       const plant = seedFlower(seed) + (cross && Number.isFinite(cross.v) ? cross.v : 0);

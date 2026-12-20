@@ -191,6 +191,10 @@ ok(Object.keys(G.skillTiers || {}).length >= 10 && [...new Set(Object.values(G.s
 ok(!G.animals?.foods?.["Basic Slop"] || ["Basic Slop", "Hearty Slop", "Rich Slop", "Gourmet Slop"].every((n) => Object.keys(G.animals.foods[n]?.anyOf || {}).length >= 5), "comida de los cerdos: ingredientes a elegir");
 {
   const { problemWith } = require("../cloud/gamedata-updater");
+  ok(problemWith({ ...G, pets: null }, G) && problemWith({ ...G, pets: { ...G.pets, foodXp: {} } }, G), "rechaza mascotas incompletas");
+  ok(G.pets?.foodXp?.Popcorn === 30 && G.pets.foodXp["Truffle Cake"] === 515 && G.pets.foodXp["Mashed Potato"] === 10, "XP por plato");
+  ok((G.weatherBeta?.["Thaw Stone"] ? G.weatherBeta["Thaw Stone"]["Pig Bristles"] === 8 && G.weatherShop["Thaw Stone"].ingredients["Pig Bristles"] === 25 : G.weatherShop["Thaw Stone"].ingredients["Pig Bristles"] === 15 && G.weatherShop["Shade Cloth"].ingredients["Pig Bristles"] === 8) && G.weatherShop["Pest Smoker"].choice["Amber Beetle"] === 2, "recetas de clima y beta");
+  ok(G.holidayTiers?.extra?.requirement === Object.keys(G.holidayShop || {}).length - 1 && G.holidayShop?.["Holiday Ticket 2026"]?.cost.items["Holiday Token 2026"] === 100 && G.itemIds["Holiday Token 2026"] && G.itemIds["Santa Gnome"], "Navidad 2026");
   ok(problemWith(G, G) === null && /itemIds/.test(problemWith({ ...G, itemIds: {} }, G) || "") && /encogido/.test(problemWith({ ...G, buffs: Object.fromEntries(Object.entries(G.buffs).slice(0, 250)) }, G) || ""), "la actualización automática solo acepta datos completos");
 }
 ok(G.pets?.types?.Barkley === "Dog" && G.pets.categories.Dragon?.length === 3 && G.pets.energy?.Moonfur > 0 && G.pets.requests?.hard?.length > 0, "reglas de mascotas (tipos, búsquedas, energía, peticiones)");
@@ -205,7 +209,7 @@ ok(Object.keys(G.treasureSellPrices || {}).length >= 25 && G.treasureSellPrices.
   ok(Object.keys(G.releases || {}).length > 500 && G.releases["Walrus Onesie"]?.withdraw > 0, "fechas de retiro de cada item (withdrawables.ts)");
   ok(G.buildings?.Kitchen?.level === 5 && G.buildingUpgrades?.["Hen House"]?.[2]?.coins > 0 && G.buildingUpgrades["Pet House"]?.[2]?.items?._petFetches === 1, "edificios y sus mejoras");
   ok(G.composters?.seasons?.["Compost Bin"]?.summer && G.lavaPit?.seasons?.winter && G.nodePrices?.["Crop Plot"]?.increase > 0, "compostadores, pozo de lava y forja solar");
-  ok(Object.keys(G.floatingShop || {}).length > 10 && G.blacksmith?.["Scary Mike"]?.coins > 0 && G.weatherShop?.Mangrove, "tiendas: isla flotante, herrero y clima");
+  ok(Object.keys(G.floatingShop || {}).length > 10 && G.blacksmith?.["Scary Mike"]?.coins > 0 && G.weatherShop?.Sandbag, "tiendas: isla flotante, herrero y clima");
   {
     const E = G.expansionNodes?.basic, tot = { ...(E?.base || {}) };
     for (const c of Object.values(E?.add || {})) for (const [k, v] of Object.entries(c)) tot[k] = (tot[k] || 0) + v;
@@ -229,7 +233,21 @@ ok(Object.values(G.chapterArtefact || {}).includes("Otter Pebble"), "artefacto d
   // Cantidades por cosecha/golpe con las fórmulas del juego (28-cantidades.js), con casos sacados del código del juego
   Object.assign(global, { G, toNum: (v) => Number(v) || 0, now: () => Date.now(), tempActiveNow: () => false,
     AOE_RANK: [{ xLeft: 3, xRight: 3, depth: 7 }, { xLeft: 4, xRight: 3, depth: 8 }, { xLeft: 4, xRight: 4, depth: 9 }] });
-  const { farmYields, nextNodeYield } = require("../public/js/28-cantidades.js");
+  require("./check-game-rules")(G, ok);
+  const { farmYields, nextNodeYield, weatherIntervals, weatherReady } = require("../public/js/28-cantidades.js");
+  const start = Date.UTC(2026, 11, 28);
+  const forecast = [{ name: "sunshower", startAt: start, endAt: start + 1000 }];
+  const weatherFarm = { weather: { forecast } };
+  const speeds = weatherIntervals(weatherFarm, start);
+  ok(!weatherIntervals(weatherFarm, start - 1).length && weatherReady(start, start + 3000, speeds, true) === start + 2000 &&
+    weatherReady(start, start + 3000, speeds, false) === start + 3000, "lluvia de sol solo en cultivos y una vez iniciada");
+  forecast[0].name = "flood";
+  ok(weatherReady(start, start + 300, weatherIntervals(weatherFarm, start)) === start + 600 &&
+    !weatherIntervals({ ...weatherFarm, collectibles: { Sandbag: [{ coordinates: {} }] } }, start).length, "inundación con y sin protección");
+  forecast[0].name = "beeMigration";
+  ok(weatherIntervals(weatherFarm, start)[0]?.honey === 0.5, "migración de abejas diaria");
+  forecast[0].name = "heavyRains";
+  ok(weatherIntervals(weatherFarm, start)[0]?.rain === -0.2, "lluvias intensas sin protección");
   const at = (x, y) => [{ coordinates: { x, y }, createdAt: 0 }];
   const farm = {
     bumpkin: { skills: { "Tough Tree": 1, "Lumberjack's Extra": 1, "Oil Extraction": 1, "Horror Mike": 1 }, equipped: { shirt: "Crimstone Armor" } },
@@ -255,7 +273,7 @@ ok(Object.values(G.chapterArtefact || {}).includes("Otter Pebble"), "artefacto d
     "cantidades: lo exacto del próximo golpe de cada pozo y cada crimstone");
 }
 {
-  // Solver de excavación con un sitio real (granja 153785, 30-09-2026): 29 hoyos, 924 combinaciones posibles
+  // Solver de excavación con un sitio real: 29 hoyos, 924 combinaciones posibles
   const { digSolve, digShape } = require("../public/js/14-herramientas.js");
   const names = ["ARTEFACT_TWENTY_ONE", "ARTEFACT_TWENTY_TWO", "ARTEFACT_FOURTEEN", "HIEROGLYPH", "OLD_BOTTLE", "SEA_CUCUMBERS", "CLAM_SHELLS"];
   const patterns = names.map((name) => ({ name, cells: digShape(G.diggingFormations[name], "Otter Pebble") }));
@@ -302,6 +320,7 @@ ok(G.skillUpgradePoints?.[1] === 1 && G.skillUpgradePoints[3] === 6 && G.skills?
   "rangos de las skills (máximo y puntos por subir con Ascension Shards)");
 ok(G.skills?.["Nom Nom"]?.ranks?.length === 3 && G.skills["Betty's Friend"].ranks[0] > 0, "valores por nivel de las skills (boosts de entrega)");
 ok(Object.keys(G.itemDims || {}).length > 300 && G.itemDims["Hen House"]?.[0] > 1, "tamaño de edificios y decoración (mapa)");
+ok(G.chests?.dynamic?.mult > 0 && Number(G.chests.dynamic.BASIC_REWARDS) > 0 && Number(G.chests.dynamic.RARE_REWARDS) > 0 && Number(G.chests.dynamic.LUXURY_REWARDS) > 0, "peso de los objetos del capítulo en los cofres (básico, raro y lujo)");
 ok(G.chests?.BASIC_REWARDS?.length > 10 && G.chests.LUXURY_REWARDS?.every((r) => r.weighting > 0) && G.chests.BASIC_REWARDS.some((r) => r.items?.Gem > 0), "premios y pesos de los cofres");
 ok(Object.keys(G.treasureSellPrices || {}).length > 10 && Object.keys(G.treasureSellPrices).every((n) => !(G.tradeResources || []).includes(n)) && Object.keys(G.sellPrices || {}).some((n) => G.tradeResources.includes(n)), "tesoros fuera del marketplace (solo tienda) y cultivos comerciables: base del conversor");
 ok(Object.keys(G.fishing?.fish || {}).length > 40 && G.fishing.fish.Anchovy?.baits?.length && G.fishing.chum?.Sunflower > 0 && G.fishing.limit > 0, "peces, cebos y engodo");

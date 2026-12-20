@@ -134,12 +134,22 @@ function petLevel(xp) {
   const cur = 50 * (lvl - 1) * lvl, next = 50 * lvl * (lvl + 1);
   return { lvl, p: (xp - cur) / (next - cur), toNext: next - xp };
 }
+// La fecha de acceso anticipado depende del pase de la granja consultada.
+function petRules(farm, t = now()) {
+  const p = G.pets || {};
+  const beta = toNum(farm?.inventory?.["Beta Pass"]) > 0;
+  if (!p.foodXp || t >= Date.UTC(2026, 11, beta ? 16 : 18)) return p;
+  const requests = Object.fromEntries(Object.entries(p.requests).map(([k, foods]) =>
+    [k, foods.filter(f => !p.added?.includes(f))]));
+  return { ...p, requests, foodXp: null };
+}
 function petModel() {
-  const farm = store.farm.data.farm, P = G.pets || {}, t = now(), today = todayUTC();
+  const farm = store.farm.data.farm, P = petRules(farm), t = now(), today = todayUTC();
   const list = [
     ...Object.values(farm.pets?.common || {}).map((p) => ({ ...p, nft: false, type: P.types?.[p.name] })),
     ...Object.values(farm.pets?.nfts || {}).map((p) => ({ ...p, nft: true, type: p.traits?.type })),
   ];
+  const boosts = Object.fromEntries(petDefs().map(x => [x.name, x.auto]));
   const diffOf = (food) => Object.entries(P.requests || {}).find(([, l]) => l.includes(food))?.[0] || null;
   return list.map((p) => {
     const L = petLevel(toNum(p.experience));
@@ -152,7 +162,15 @@ function petModel() {
     const fx = fetches.filter((f) => f.name).map((f) => ({ ...f, cost: P.energy?.[f.name] || 0, open: L.lvl >= f.level, got: toNum(p.fetches?.[f.name]) }))
       .map((f) => ({ ...f, can: f.open && f.cost ? Math.floor(energy / f.cost) : 0 })).sort((a, b) => a.level - b.level);
     const fed = new Set(p.requests?.foodFed || []);
-    const foods = (p.requests?.food || []).map((food) => { const d = diffOf(food); return { food, fed: fed.has(food), diff: d, xp: P.requestXp?.[d] || 0, have: haveOf(food) }; });
+    const { per, xpOf, energyOf } = petMealRules({ level: L.lvl, nft: p.nft, aura: p.traits?.aura, bib: p.traits?.bib }, boosts);
+    const foods = [];
+    for (const food of p.requests?.food || []) {
+      const diff = diffOf(food);
+      if (diff && per[diff]-- <= 0) continue;
+      const base = P.foodXp?.[food] ?? P.requestXp?.[diff];
+      foods.push({ food, fed: fed.has(food), diff, have: haveOf(food), free: boosts["Paw Aura"],
+        xp: base == null ? null : xpOf(base, diff), energy: base == null ? null : energyOf(base) });
+    }
     const lastCare = Math.max(toNum(p.requests?.fedAt), toNum(p.cheeredAt));
     const neglectDays = p.nft ? 7 : 3;
     const daysSince = lastCare ? Math.floor((Date.parse(today) - Date.parse(new Date(lastCare).toISOString().slice(0, 10))) / DAY_MS) : null;
@@ -179,7 +197,7 @@ function wPetKpis() {
 function wPetCards() {
   // Primero las que tienen algo que hacer ya: darles comida que tienes, acariciarlas, mandarlas a buscar o rescatar una descuidada
   const pets = petModel().map((p) => {
-    const feed = p.pending.filter((f) => f.have >= 1).length, fetch = p.fetches.some((f) => f.can > 0) ? 1 : 0;
+    const feed = p.pending.filter((f) => f.free || f.have >= 1).length, fetch = p.fetches.some((f) => f.can > 0) ? 1 : 0;
     return { ...p, feed, fetchNow: fetch, can: feed + (p.napping ? 1 : 0) + fetch + (p.neglected ? 1 : 0) };
   }).sort((a, b) => b.can - a.can || b.L.lvl - a.L.lvl);
   setSub("pt-list", `${pets.length} mascota${pets.length === 1 ? "" : "s"} · niveles y búsquedas según las reglas del juego`);
@@ -190,7 +208,7 @@ function wPetCards() {
     tags: `<span class="tag">nivel ${p.L.lvl}</span>${p.napping ? `<span class="tag sun">acaríciala</span>` : ""}${p.neglected ? `<span class="tag red">descuidada (${p.daysSince} d)</span>` : ""}${p.pending.length === 0 && p.foods.length ? `<span class="tag green">comida hecha</span>` : ""}`,
     sub: `${esc(p.type || "?")}${p.nft && p.traits ? ` · ${esc([p.traits.aura, p.traits.bib].filter(Boolean).join(" · "))}` : ""} · ${fmt(toNum(p.experience), 0)} XP`,
     body: `<div class="cb-ing">
-      ${p.foods.length ? p.foods.map((f) => row(f.food, `${f.fed ? "Dada: " : "Pide: "}${esc(f.food)}${f.xp ? ` · +${f.xp} XP` : ""}`, f.fed ? "✓" : `tienes ${fmt(f.have, 0)}`, f.fed ? "up" : f.have >= 1 ? "up" : "down")).join("") : `<div class="ctx">Sin peticiones hoy</div>`}
+      ${p.foods.length ? p.foods.map((f) => row(f.food, `${f.fed ? "Dada: " : "Pide: "}${esc(f.food)}${f.xp ? ` · +${fmt(f.xp, 2)} XP · +${fmt(f.energy, 2)} energía` : ""}`, f.fed ? "✓" : f.free ? "Paw Aura" : `tienes ${fmt(f.have, 0)}`, f.fed ? "up" : f.free || f.have >= 1 ? "up" : "down")).join("") : `<div class="ctx">Sin peticiones hoy</div>`}
       ${p.fetches.map((f) => row(f.name, `Trae ${esc(f.name)} · ${f.cost} energía${f.got ? ` · ${fmt(f.got, 0)} traídos` : ""}`, f.open ? (f.can ? `${f.can}× ahora` : "sin energía") : `nivel ${f.level}`, f.open ? (f.can ? "up" : "dim") : "dim")).join("")}
     </div><div class="pbar" style="margin-top:10px" data-tip="${esc(`Nivel ${p.L.lvl}|${fmt(toNum(p.experience), 0)} XP · faltan ${fmt(p.L.toNext, 0)} para el ${p.L.lvl + 1}|`)}"><i style="width:${fmt(p.L.p * 100, 0)}%"></i></div>`,
     stats: [["Energía", fmt(p.energy, 0)], ["Al nivel " + (p.L.lvl + 1), compact(p.L.toNext)], ["Social hoy", `${fmt(p.social, 0)}/50`], ["Comida", p.foods.length ? `${p.foods.length - p.pending.length}/${p.foods.length}` : "—", p.pending.length ? "" : "up"]],
@@ -623,7 +641,7 @@ async function bgTaskAction(enabled) {
 
 function wCalendar() {
   const ev = calendarEvents().slice(0, 6);
-  const ES = { doubleDelivery: "Entrega doble", fullMoon: "Luna llena", tsunami: "Tsunami", bountifulHarvest: "Cosecha abundante", unknown: "Clima por revelar", tornado: "Tornado", greatFreeze: "Gran helada", insectPlague: "Plaga", sunshower: "Lluvia de sol", fishFrenzy: "Frenesí de pesca" };
+  const ES = CAL_ES;
   if (!ev.length) return Empty("calendar", "Calendario vacío", "");
   return ev.map((d) => `<div class="ev"><div class="ico">${sprite(d.name === "doubleDelivery" ? "ticket" : d.name === "fullMoon" ? "sun" : d.weather ? "warn" : "calendar", 16)}</div>
     <div style="min-width:0"><div class="t">${esc(ES[d.name] || d.name)}</div><div class="s">${d.weather ? "clima" : "evento"}</div></div>

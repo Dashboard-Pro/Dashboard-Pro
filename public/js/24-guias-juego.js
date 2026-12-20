@@ -518,7 +518,7 @@ ACTIONS.gno = (v) => { S.gnOpen = S.gnOpen === v ? null : v; rerun(); };
 S.gsTab = readLS("gsTab", "floating");
 function wGuideShops() {
   const farm = gFarm(), tab = S.gsTab;
-  const tabs = gTabs("gst", tab, [["floating", "Isla flotante"], ["blacksmith", "Herrero"], ["weather", "Tienda del clima"], ["forge", "Forja solar"]]);
+  const tabs = gTabs("gst", tab, [["floating", "Isla flotante"], ["blacksmith", "Herrero"], ["weather", "Tienda del clima"], ...(G.holidayShop ? [["holiday", "Navidad 2026"]] : []), ["forge", "Forja solar"]]);
   const buffTxt = (n) => { const b = G.buffs?.[n]; return esc(Array.isArray(b) ? b.join(" · ") : b || ""); };
   const owned = (n) => (farm ? toNum(farm.inventory?.[n]) + toNum(farm.wardrobe?.[n]) : 0);
   let body = "";
@@ -537,17 +537,23 @@ function wGuideShops() {
         tags: r.own ? `<span class="tag green">lo tienes</span>` : "", sub: buffTxt(r.n), body: IngList(r.items, 1, r.coins),
         stats: [["Coste FLW", costCell(r.c)], ["Floor", r.market == null ? "—" : fmt(r.market, 2)], ["Puedes", r.own ? "ya lo tienes" : r.can ? "sí" : "no", r.can ? "up" : "dim"]],
       })).join("")}</div><div class="mod-f"><span>Cada uno se fabrica una sola vez: no puedes tener dos</span><span>coins a ${fmt(coinRate(), 0)}/FLOWER + ingredientes a floor</span></div>`;
+  } else if (tab === "holiday" && G.holidayShop) {
+    const needed = Object.fromEntries(Object.values(G.holidayTiers || {}).flatMap(t => t.items.map(x => [x.wearable || x.collectible, t.requirement || 0])));
+    body = '<div class="cb-cards">' + Object.values(G.holidayShop).map(x => ItemCard({
+      name: x.name, sub: "Máx. " + fmt(x.max, 0) + (needed[x.name] ? " · " + needed[x.name] + " compras distintas" : ""),
+      body: IngList(x.cost.items) + (x.cost.sfl ? fmt(x.cost.sfl, 2) + " FLOWER" : ""),
+    })).join("") + "</div>";
   } else if (tab === "weather") {
-    const mult = { basic: 1, spring: 1, desert: 2, volcano: 2.5 };
-    const myIsl = farm?.island?.type;
-    const WEATHER_ES = { "Tornado Pinwheel": "tornado", Mangrove: "tsunami", "Thermal Stone": "gran helada", "Protective Pesticide": "plaga de insectos" };
-    const myM = mult[myIsl] ?? 1;
-    body = `<div class="cb-cards">${Object.entries(G.weatherShop || {}).map(([n, x]) => ({ n, x, can: canMake(x.ingredients, myM, x.coins) })).sort(canFirst).map(({ n, x, can }) => ItemCard({ name: n, can,
-        tags: owned(n) ? `<span class="tag">tienes ${fmt(owned(n), 0)}</span>` : "", sub: `protege de: ${WEATHER_ES[n] || ""} · precio de tu isla (×${myM})`,
-        body: IngList(x.ingredients, myM, x.coins),
-        stats: [1, 2, 2.5].map((m) => [m === 1 ? "Básica/prim." : m === 2 ? "Desierto" : "Volcán", `${costCell(costFlw(Object.fromEntries(Object.entries(x.ingredients || {}).map(([k, q]) => [k, q * m])), x.coins * m))}`, m === myM ? "sun" : ""]),
-      })).join("")}</div>
-      <div class="mod-f"><span>Primero lo que puedes hacer ya · se gastan al protegerte de su calamidad · en el desierto cuestan el doble y en el volcán ×2,5</span></div>`;
+    const beta = toNum(farm?.inventory?.["Beta Pass"]) > 0;
+    body = '<div class="cb-cards">' + Object.entries(G.weatherShop || {}).map(([name, x]) => {
+      const items = (beta && G.weatherBeta?.[name]) || x.ingredients;
+      const options = Object.entries(x.choice || {}).map(([k, q]) => ({ k, q, can: canMake({ [k]: q }) })).sort(canFirst);
+      const can = farm ? Math.min(canMake(items), options[0]?.can ?? Infinity) : null;
+      const event = G.weatherEvents?.[name];
+      const extra = options.length ? '<details><summary>+ ' + esc(options[0].k) + " ×" + options[0].q +
+        " · " + options.length + " alternativas</summary>" + IngList(x.choice) + "</details>" : "";
+      return { name, can, sub: esc(CAL_ES[event] || event || ""), body: IngList(items) + extra };
+    }).sort(canFirst).map(ItemCard).join("") + "</div>";
   } else {
     const act = farm?.farmActivity || {}, sun = marketOnly("Sunstone"), obs = marketOnly("Obsidian");
     body = `<div class="kstrip">${Kcell("Sunstone", sun != null ? `${fmt(sun, 2)}<small>FLW</small>` : "—", "floor de hoy", "sun")}${Kcell("Obsidian", obs != null ? `${fmt(obs, 2)}<small>FLW</small>` : "—", "3 Obsidian = 1 Sunstone en el canje")}${Kcell("Tus Sunstone", farm ? fmt(toNum(farm.inventory?.Sunstone), 0) : "—", "")}</div>

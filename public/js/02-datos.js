@@ -320,12 +320,11 @@ function placedNodes(obj = {}) {
   return withXY.length ? withXY : all;
 }
 
-// El juego aplica los boosts moviendo hacia atrás plantedAt/choppedAt/minedAt, así que "listo" es esa marca +
-// el tiempo base. Con su modelo nuevo (SPEED_BOOSTS) guarda la hora real + baseDurationMs (duración con los
-// boosts permanentes): entonces "listo" es marca + baseDurationMs. Los boosts temporales de ese modelo (tótems,
-// shrines, relojes de arena) van aparte y aquí no se descuentan: como mucho, algo sale listo un poco antes.
-const readyAt = (start, baseSecs, part) => toNum(start) + (part?.baseDurationMs != null ? toNum(part.baseDurationMs) : baseSecs * 1000);
+// En las marcas antiguas el juego ya descontó el boost. Solo las nuevas admiten ventanas.
 function buildFarmModel(farm) {
+  const clock = nodeClock(farm, now());
+  const nodeReady = (kind, start, secs, part, fert) => part?.baseDurationMs != null
+    ? clock(kind, start, part, fert) : toNum(start) + secs * 1000;
   const timers = [], nodes = [];
   const T = (cat, name, start, ready, extra = {}) => {
     if (!Number.isFinite(ready)) return null;
@@ -341,7 +340,7 @@ function buildFarmModel(farm) {
     if (!plot || plot.removedAt) continue;
     const c = plot.crop;
     const secs = c && G.crops[c.name];
-    const t = secs ? T("crops", c.name, c.plantedAt, readyAt(c.plantedAt, secs, c), { id }) : null;
+    const t = secs ? T("crops", c.name, c.plantedAt, nodeReady("crops", c.plantedAt, secs, c, plot.fertiliser), { id }) : null;
     N("crops", plot, c?.name || "Parcela libre", t);
   }
   for (const [id, patch] of Object.entries(farm.fruitPatches || {})) {
@@ -349,14 +348,14 @@ function buildFarmModel(farm) {
     const f = patch.fruit;
     const secs = f && G.fruitSeeds[G.fruitSeedOf[f.name]];
     const ref = f && (f.harvestedAt || f.plantedAt);
-    const t = secs ? T("fruits", f.name, ref, ref + secs * 1000, { id, note: f.harvestsLeft != null ? `${f.harvestsLeft} cosechas` : "" }) : null;
+    const t = secs ? T("fruits", f.name, ref, nodeReady("fruits", ref, secs, f, patch.fertiliser), { id, note: f.harvestsLeft != null ? `${f.harvestsLeft} cosechas` : "" }) : null;
     N("fruits", patch, f?.name || "Frutal libre", t, 2, 2);
   }
   for (const [id, bed] of Object.entries(farm.flowers?.flowerBeds || {})) {
     if (!bed || bed.removedAt) continue;
     const f = bed.flower;
     const secs = f && G.flowerSeeds[G.flowerSeedOf[f.name]];
-    const t = secs ? T("flowers", f.name, f.plantedAt, f.plantedAt + secs * 1000, { id }) : null;
+    const t = secs ? T("flowers", f.name, f.plantedAt, nodeReady("flowers", f.plantedAt, secs, f), { id }) : null;
     N("flowers", bed, f?.name || "Macizo libre", t, 3, 1);
   }
   // Colmenas (updateBeehives/beehiveProduction del juego): se llenan con 24 h de flor a la velocidad de cada
@@ -388,11 +387,11 @@ function buildFarmModel(farm) {
     const p = pot?.plant;
     if (!p) continue;
     const secs = G.greenhouseCrops[p.name] ?? G.greenhouseFruitSeeds[G.greenhouseFruitSeedOf[p.name]];
-    if (secs) T("greenhouse", p.name, p.plantedAt, p.plantedAt + secs * 1000, { id });
+    if (secs) T("greenhouse", p.name, p.plantedAt, nodeReady("greenhouse", p.plantedAt, secs, p, pot.fertiliser), { id });
   }
   for (const [id, tr] of placedNodes(farm.trees)) {
     if (!tr.wood) continue;
-    N("trees", tr, tr.name || "Árbol", T("trees", tr.name || "Árbol", tr.wood.choppedAt, readyAt(tr.wood.choppedAt, G.recovery.tree, tr.wood), { id }), 2, 2);
+    N("trees", tr, tr.name || "Árbol", T("trees", tr.name || "Árbol", tr.wood.choppedAt, nodeReady("trees", tr.wood.choppedAt, G.recovery.tree, tr.wood), { id }), 2, 2);
   }
   const rocks = [["stones", "Piedra", G.recovery.stone, 1], ["iron", "Hierro", G.recovery.iron, 1], ["gold", "Oro", G.recovery.gold, 1],
     ["crimstones", "Crimstone", G.recovery.crimstone, 2], ["sunstones", "Sunstone", G.recovery.sunstone, 2]];
@@ -400,17 +399,17 @@ function buildFarmModel(farm) {
     for (const [id, r] of placedNodes(farm[key])) {
       if (!r.stone) continue;
       const note = r.minesLeft != null ? `${r.minesLeft} restantes` : "";
-      N(key, r, r.name || label, T(key, r.name || label, r.stone.minedAt, readyAt(r.stone.minedAt, secs, r.stone), { id, note }), size, size);
+      N(key, r, r.name || label, T(key, r.name || label, r.stone.minedAt, nodeReady(key, r.stone.minedAt, secs, r.stone), { id, note }), size, size);
     }
   }
   for (const [id, o] of placedNodes(farm.oilReserves)) {
     if (!o.oil) continue;
-    N("oil", o, "Pozo de petróleo", T("oil", "Pozo de petróleo", o.oil.drilledAt, readyAt(o.oil.drilledAt, G.recovery.oil, o.oil), { id }), 2, 2);
+    N("oil", o, "Pozo de petróleo", T("oil", "Pozo de petróleo", o.oil.drilledAt, nodeReady("oil", o.oil.drilledAt, G.recovery.oil, o.oil), { id }), 2, 2);
   }
   for (const [building, list] of Object.entries(farm.buildings || {})) {
     for (const b of list || []) {
       if (b.removedAt) continue;
-      for (const p of [].concat(b.crafting || [], b.processing || [])) {
+      for (const p of [].concat(cookingQueue(farm, building, b, t0), b.processing || [])) {
         if (p?.readyAt) T("cooking", p.name, p.startedAt, p.readyAt, { note: building });
       }
       if (b.producing?.readyAt) {
@@ -422,9 +421,9 @@ function buildFarmModel(farm) {
       }
     }
   }
-  for (const house of [farm.henHouse, farm.barn]) {
+  for (const house of [farm.henHouse, farm.barn, farm.pigpen]) {
     for (const [id, a] of Object.entries(house?.animals || {})) {
-      if (a?.awakeAt) T("animals", a.type, a.asleepAt, a.awakeAt, { id, note: "despierta" });
+      if (a?.awakeAt) T("animals", a.type, a.asleepAt, a.asleepAt && a.baseDurationMs != null ? clock(a.type, a.asleepAt, a) : a.awakeAt, { id, note: "despierta" });
     }
   }
   for (const [id, pit] of Object.entries(farm.lavaPits || {})) {

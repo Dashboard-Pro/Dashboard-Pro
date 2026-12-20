@@ -59,6 +59,7 @@ function animalModel() {
   const farm = store.farm.data.farm, t = now(), price = priceBook();
   const key = `${store.farm.at}|${store.activity?.at}|${S.visitH}|${Math.floor(now() / 60_000)}`;
   if (animalModel.c?.key === key) return animalModel.c.out;
+  const clock = nodeClock(farm, t);
   const own = ownedBoosts(farm), A = G.animals || {};
   const foodCost = (food) => animalFoodCost(food, (n) => price(n).v);
   const cureCost = (() => {
@@ -86,9 +87,13 @@ function animalModel() {
       const qty = A.requiredQty?.[type] ?? 1;
       // Caricias (loveAnimal): mientras duerme, una a 1/3 y otra a 2/3 del sueño, con la herramienta que pide (a.item).
       // La XP que dan es comida que no hace falta. Por ciclo cuentan las que te deja tu ritmo de visitas (hasta 2).
-      const awakeAt = toNum(a.awakeAt), asleepAt = toNum(a.asleepAt), lovedAt = toNum(a.lovedAt);
-      const loveXp = (A.loveXp?.[a.item] ?? A.loveXp?.["Petting Hand"] ?? 25) + (type === "Cow" && own.has("Baby Cow") ? 10 : 0) + (type === "Sheep" && own.has("Spa Sheep") ? 5 : 0);
-      const love = loveXp * (1 + (own.has("skill:Heartwarming Instruments") ? skillValue(own, "Heartwarming Instruments", 0.5) : 0));
+      const asleepAt = toNum(a.asleepAt), lovedAt = toNum(a.lovedAt);
+      const awakeAt = asleepAt && a.baseDurationMs != null ? clock(a.type, asleepAt, a) : toNum(a.awakeAt);
+      // Regla del juego (nov-2026): Heartwarming Instruments multiplica la XP de la herramienta; Baby Cow/Spa Sheep se suma después.
+      const baseXp = A.loveXp?.[a.item] ?? A.loveXp?.["Petting Hand"] ?? 25;
+      const hwMult = 1 + (own.has("skill:Heartwarming Instruments") ? skillValue(own, "Heartwarming Instruments", 0.5) : 0);
+      const flatBonus = (type === "Cow" && own.has("Baby Cow") ? 10 : 0) + (type === "Sheep" && own.has("Spa Sheep") ? 5 : 0);
+      const love = baseXp * hwMult + flatBonus;
       const sleepNow = awakeAt > asleepAt ? awakeAt - asleepAt : (A.sleepHours || 24) * 3600_000;
       const third = sleepNow / 3, nextLoveAt = Math.max(asleepAt + third, lovedAt + third);
       const asleepNow = a.state !== "sick" && awakeAt > t;

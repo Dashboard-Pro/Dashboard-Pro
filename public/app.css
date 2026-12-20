@@ -997,6 +997,29 @@ td .gi, .nm .gi { margin-right: 4px; }
 .dg-mini div.on { background: var(--panel-3); display: flex; align-items: center; justify-content: center; }
 @media (max-width: 760px) { .dg-c { font-size: 9px; } .dg-grid { gap: 1px; } }
 
+/* Cueva — parche 5×5 (reutiliza .dg-c de Excavación) y leyenda de porcentajes */
+.cv-patch { display: grid; grid-template-columns: repeat(var(--w), minmax(0, 1fr)); gap: 2px; max-width: 220px; margin: 2px 0 8px; }
+.cv-pct { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 11.5px; color: var(--muted); margin-bottom: 8px; }
+.cv-pct span { display: inline-flex; align-items: center; gap: 5px; }
+.cv-pct i { width: 10px; height: 10px; display: inline-block; background: var(--panel-3); }
+.cv-pct .sure i { background: rgba(134, 224, 92, 0.55); }
+.cv-pct .hi i { background: rgba(245, 197, 66, 0.55); }
+.cv-pct .mid i { background: rgba(245, 197, 66, 0.25); }
+.cv-pct small { color: var(--faint); }
+.cv-ing { margin-top: 4px; }
+
+/* Cueva — estado vivo de los Myco Bins y mercader */
+.cv-bins { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); }
+.cv-bin { background: var(--panel-2); padding: 10px 12px; box-shadow: inset 0 0 0 1px var(--line); }
+.cv-bin.empty { opacity: 0.75; }
+.cv-bin-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 6px; }
+.cv-bin-head b { font: 600 13px var(--pixel); }
+.cv-prog { height: 6px; background: var(--panel-3); margin: 6px 0 8px; position: relative; overflow: hidden; }
+.cv-prog i { display: block; height: 100%; background: linear-gradient(90deg, var(--sun), var(--green)); transition: width 0.4s; }
+.cv-bin .cv-patch { max-width: 180px; margin: 4px 0; }
+.cv-clue { position: absolute; bottom: 1px; right: 2px; font: 700 9px var(--mono); color: var(--text); background: rgba(0, 0, 0, 0.35); padding: 0 2px; border-radius: 2px; }
+.cv-merch-head { margin-bottom: 8px; }
+
 /* Viendo otra granja (?farm=ID) */
 .view-banner { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; margin-top: 8px; padding: 6px 10px; background: rgba(108, 180, 238, 0.12); box-shadow: inset 3px 0 0 var(--blue); font-size: 12.5px; }
 .view-banner[hidden] { display: none; }

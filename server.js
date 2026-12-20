@@ -1397,7 +1397,12 @@ const server = http.createServer((req, res) => {
   if (CLOUD && url.pathname.startsWith("/api/") && !rateOk(req)) return send(res, 429, { error: "Demasiadas peticiones: espera un momento" });
   // Modo app: hay una ventana abierta (salvo el propio aviso de cierre)
   if (url.pathname === "/api/bye") { if (!CLOUD) byeAt = Date.now(); return send(res, 204, ""); }
-  if (url.pathname.startsWith("/api/")) lastClientAt = Date.now();
+  if (url.pathname.startsWith("/api/")) {
+    // Una recarga puede llegar en el mismo milisegundo que el aviso de cierre.
+    // El orden de las solicitudes manda aunque Date.now() coincida.
+    lastClientAt = Date.now();
+    byeAt = 0;
+  }
   if (url.pathname.startsWith("/api/") || (CLOUD && url.pathname.startsWith("/auth/"))) {
     handleApi(req, res, url).catch((err) => send(res, 500, { error: err.message }));
   } else {

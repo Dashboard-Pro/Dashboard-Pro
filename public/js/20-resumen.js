@@ -5,7 +5,7 @@
 
 const LC_PER_FLOWER = 80; // tiendas de Love Charms: 80 LC ≈ 1 FLOWER (misma equivalencia que primerascripto)
 const MUSHROOM_H = { wild: 16, magic: 24 }; // estimación: el juego decide la aparición en su servidor
-const WEATHER_GUARD = [["Tornado Pinwheel", "tornado", "Tornado"], ["Mangrove", "tsunami", "Tsunami"], ["Thermal Stone", "greatFreeze", "Gran helada"], ["Protective Pesticide", "insectPlague", "Plaga de insectos"]];
+const WEATHER_GUARD = Object.entries(G.weatherEvents || {}).filter(([, event]) => ["flood", "tornado", "greatFreeze", "insectPlague"].includes(event)).map(([item, event]) => [item, event, CAL_ES[event]]);
 S.maxFlowerPerMark = Number(readLS("maxFpm", 0.0115)); // hasta qué coste por mark conviene entregar a la cocina
 
 // Límite diario de pesca (getDailyFishingLimit de fishing.ts): 20 + ropa, coleccionables y skills, + carretes extra
@@ -64,9 +64,14 @@ function checklistModel() {
   const pj = projectsModel(), toClaim = pj.filter((p) => p.done && p.reward);
   if (pj.length) add(toClaim.length ? "todo" : "info", "hammer", "Proyectos del pueblo", toClaim.length ? `listo para recoger: ${toClaim.map((p) => p.name).join(", ")}` : `${pj.filter((p) => p.done).length} / ${pj.length} completados`);
   // Protecciones contra el clima
-  for (const [item, , label] of WEATHER_GUARD) {
-    const have = toNum(farm.inventory?.[item]) > 0;
-    add(have ? "ok" : "warn", "warn", item, have ? `protege de: ${label}` : `sin protección contra ${label}`);
+  const instant = now();
+  const threats = weatherIntervals(farm, instant).filter(w => w.threat && w.from <= instant && instant < w.to);
+  for (const [item, event, label] of WEATHER_GUARD) {
+    const active = threats.find(w => w.threat === event);
+    if (!active) continue;
+    const pick = farm.weather?.[event];
+    const affected = pick?.startAt === active.start ? (pick.plotIds?.length ?? pick.buildings?.length) : null;
+    add("warn", "warn", item, "sin protección contra " + label + (affected ? " · " + affected + (event === "tornado" ? " edificios" : " parcelas") : ""));
   }
   return items;
 }
@@ -127,7 +132,7 @@ function wFactionWeek() {
 function wPending() {
   const farm = store.farm.data.farm, t = now(), today = todayUTC();
   const rows = [];
-  const w = (farm.calendar?.dates || []).find((d) => d.date === today && d.weather && d.name !== "unknown");
+  const w = calendarEvents(farm).find((d) => (!d.start || d.start <= now()) && d.date === today && d.weather && d.name !== "unknown");
   const SEASON_ES = { spring: "Primavera", summer: "Verano", autumn: "Otoño", winter: "Invierno" };
   rows.push(["calendar", `Estación: ${SEASON_ES[farm.season?.season] || farm.season?.season || "—"}${w ? ` · hoy: ${CAL_ES[w.name] || w.name}` : ""}`, "events"]);
   const freeAt = toNum(farm.bumpkin?.previousFreeSkillResetAt) + 180 * DAY_MS;
@@ -221,7 +226,7 @@ function tempsModelFor(farm) {
   const t = now();
   const names = placedCollectibles(farm).filter((n) => / Shrine$/.test(n));
   const shrines = names.flatMap((n) => placedWith(farm, n).map((it) => {
-    const end = toNum(it.createdAt) + (SHRINE_DAYS[n] ?? 7) * DAY_MS;
+    const end = tempEnd(n, it);
     return { name: n, end, left: end - t, expired: end <= t, buff: buffLine(n) };
   })).sort((a, b) => a.end - b.end);
   // Relojes de arena, tótems y otros temporales con su ventana activa ahora (boostHistory / buffs)

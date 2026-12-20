@@ -254,7 +254,7 @@ function renderWelcome() {
     body = `<h2 id="wlTitle">Tu granja</h2>
       <p class="wl-lead">Escribe el <b>número de tu granja</b> (sale en el juego, en Ajustes → General) o tu <b>nombre de jugador</b>.</p>
       <form class="form" data-wlform="farm">
-        <label>Granja <input type="text" id="wlFarm" value="${esc(S.farmId || "")}" placeholder="153785 · o tu nombre" autocomplete="off" spellcheck="false" /></label>
+        <label>Granja <input type="text" id="wlFarm" value="${esc(S.farmId || "")}" placeholder="ID o nombre de la granja" autocomplete="off" spellcheck="false" /></label>
         ${err}
         <div class="wl-actions"><button class="btn" type="submit" id="wlFarmBtn">Buscar ${cloud ? "granja" : "mi granja"}</button><button class="btn ghost" type="button" data-wl="${cloud ? 1 : 2}">Atrás</button></div>
       </form>`;
